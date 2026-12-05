@@ -1,29 +1,167 @@
 # rerun_ros_bridge
 
-A generic ROS 2 to [Rerun](https://rerun.io) bridge, as a composable node.
+A generic ROS 2 → [Rerun](https://rerun.io) bridge, written in C++ as a composable node.
 
-- Load it into the same container as your image publishers with `use_intra_process_comms: true`, so frames reach it by pointer instead of being serialised.
-- It serves a Rerun gRPC stream (`rerun+http://<host>:<grpc_port>/proxy`) that the stock native or web viewer connects to, and can archive the same data to an `.rrd` file.
-- Everything it logs is chosen by parameters. It has no application-specific code, so it can be reused across projects.
+- **Zero-copy from your cameras.** Load it into the same container as your image publishers
+  with intra-process communication, and frames reach it by pointer instead of being serialised.
+- **Live and on disk.** It serves a Rerun gRPC stream that the stock web or native viewer
+  connects to, and can archive the same data to an `.rrd` file.
+- **Configured, not coded.** Everything it logs is chosen by ROS parameters (topic → entity
+  path). Any message type can be logged as text, including application types the bridge was
+  never compiled against.
+
+Tested with ROS 2 Lyrical, `rmw_zenoh`, and the Rerun C++ SDK 0.37.
+
+## Background
+
+This picks up where Rerun's archived
+[cpp-example-ros2-bridge](https://github.com/rerun-io/cpp-example-ros2-bridge) left off. That example
+showed how to convert ROS 2 messages with Rerun's C++ API: a standalone node that discovered
+topics of supported types, mapped them to entity paths from a YAML file, and spawned a native
+viewer. Rerun now points ROS users to its own docs, so the example is archived.
+
+This bridge keeps the idea (convert in C++, log with the SDK) and changes how it runs:
+
+| | cpp-example-ros2-bridge (archived) | rerun_ros_bridge |
+|---|---|---|
+| Process model | standalone node | composable node, intra-process with your publishers |
+| Viewer connection | spawns a native viewer | in-process gRPC server; web or native viewers connect, any number, any time |
+| Recording | none in the node (save from the viewer) | optional `.rrd` file sink alongside the live stream |
+| What to log | every discovered topic of a supported type, plus a YAML mapping | explicit topic lists in ROS parameters |
+| Unknown message types | not logged | logged as text via runtime introspection |
+| Images | converted per message | rate-limited per topic, optionally downscaled; row padding and big-endian handled |
+| Time | header stamps, on a `timestamp` timeline | one `ros_time` timeline from the node clock; follows `/clock` with `use_sim_time` |
+| TF, point clouds, odometry, IMU | supported | not yet |
+| Rerun SDK | 0.23, fetched at build time | 0.37 from the environment (`GrpcServerSink`, `FileSink`) |
+| Other dependencies | OpenCV, yaml-cpp | none beyond ROS 2 and the Rerun SDK |
+| ROS 2 | Humble | Lyrical |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph container["Component container (one process, intra-process comms)"]
+    PUB["your publishers<br/>(camera drivers, ...)"]
+    subgraph bridge["RerunBridge node"]
+      SUBS["subscriptions<br/>one callback group each"]
+      IMG["image conversion<br/>encoding table · row padding ·<br/>endianness · stride downscale"]
+      TXT["message → YAML<br/>runtime introspection"]
+      REC["RecordingStream<br/>ros_time from node clock"]
+      GRPC["GrpcServerSink<br/>bounded buffer"]
+      FILE["FileSink<br/>(optional)"]
+    end
+  end
+  OTHER["topics from other processes"]
+  PUB -- "shared_ptr, no copy" --> SUBS
+  OTHER -- "rmw (DDS / Zenoh)" --> SUBS
+  SUBS --> IMG & TXT
+  SUBS -- "joint states" --> REC
+  IMG & TXT --> REC
+  REC --> GRPC & FILE
+  GRPC -- "gRPC: Arrow chunks in protobuf" --> VIEW["Rerun viewer<br/>web (rerun --serve-web) or native"]
+  FILE --> RRD[(".rrd")]
+```
+
+### Data path
+
+1. **Subscribe.** Image, compressed image and joint state topics are typed subscriptions. Each
+   subscription gets its own callback group, so with a multi-threaded or events executor a
+   slow image conversion never delays joint states. Sensor topics use sensor-data QoS.
+2. **Convert.**
+   - `sensor_msgs/Image`: the encoding decides colour or depth, channels and datatype. Rows are
+     copied individually (so `step` padding is dropped), multi-byte data is byte-swapped when
+     big-endian, and frames wider than `image_max_width` are downscaled by an integer stride.
+     Images are rate-limited per topic (`image_rate_hz`) before any conversion.
+   - `sensor_msgs/CompressedImage`: JPEG and PNG bytes are passed through without decoding.
+   - `sensor_msgs/JointState`: one scalar series per joint.
+   - Any other type (`text_topics`): the node looks up the topic's type in the graph, loads its
+     introspection typesupport at runtime, subscribes with a generic (serialized)
+     subscription, and renders each message as YAML. Topics are retried every second until
+     they appear. These subscriptions are reliable and transient-local, so a latched topic's
+     current value arrives on subscribe.
+3. **Time.** Before each log call the recording's `ros_time` timeline is set from the node's
+   clock. With `use_sim_time` that follows `/clock` and is shown as elapsed time; otherwise it is
+   wall-clock time, shown as dates. Using one clock at receipt keeps all streams on one timeline
+   even when publishers stamp with different clocks.
+4. **Log.** The Rerun SDK batches logged data into Arrow chunks.
+5. **Sink.**
+   - `GrpcServerSink` runs a gRPC server inside the node. Every connected viewer receives the
+     chunks as Arrow IPC inside protobuf messages. The server keeps a bounded backlog
+     (`server_memory_limit`, oldest dropped first), so a viewer that connects late still
+     sees recent history. Any origin may connect, so a web viewer served from another port works.
+   - `FileSink` writes the same stream to `recording_<unix time>.rrd` in `recording_dir` when
+     `save_rrd` is true.
+
+### Why a composable node
+
+Image data dominates. In a separate process every frame is serialised by the publisher,
+carried by the middleware and deserialised by the bridge before Rerun encodes it again. In the
+same container with `use_intra_process_comms: true`, the publisher's message is handed to the
+bridge as a shared pointer, so the only copy left is the packing into Rerun's buffer (which also
+applies padding removal and downscaling).
 
 ## Supported topics
 
 | ROS type | Rerun archetype | Notes |
 |---|---|---|
-| `sensor_msgs/Image` | `Image` / `DepthImage` | rgb8, bgr8, rgba8, bgra8, mono8, mono16, 16UC1 (mm), 32FC1 (m); row padding and big-endian handled; optional downscale |
-| `sensor_msgs/CompressedImage` | `EncodedImage` | JPEG/PNG passed through without decoding |
+| `sensor_msgs/Image` | `Image` / `DepthImage` | rgb8, bgr8, rgba8, bgra8, mono8, mono16, 16UC1 (mm), 32FC1 (m) |
+| `sensor_msgs/CompressedImage` | `EncodedImage` | JPEG/PNG passed through |
 | `sensor_msgs/JointState` | `Scalars` per joint | |
-| **any type** (`text_topics`) | `TextLog` or `TextDocument` | type discovered at runtime and rendered as YAML via introspection; latched topics deliver their current value |
+| any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime |
 
-Each image topic is rate-limited (`image_rate_hz`) so a fast camera does not flood the stream.
+## Usage
 
-Everything is logged on one `ros_time` timeline taken from the node's clock at receipt. With `use_sim_time` it follows `/clock` and is shown as elapsed simulation time; otherwise it is wall-clock time, shown as dates.
+Clone into a ROS 2 workspace and build. It needs the Rerun C++ SDK (`rerun_sdk` CMake package,
+for example `librerun-sdk` from conda-forge).
 
-## Viewing
+```bash
+colcon build --packages-select rerun_ros_bridge
+```
+
+Load it into an existing container next to your camera:
+
+```xml
+<load_composable_node target="my_container">
+  <composable_node pkg="rerun_ros_bridge" plugin="rerun_ros_bridge::RerunBridge" name="rerun_bridge">
+    <param from="$(find-pkg-share my_robot)/config/rerun_bridge.yaml" />
+    <extra_arg name="use_intra_process_comms" value="true" />
+  </composable_node>
+</load_composable_node>
+```
+
+Or run it standalone: `ros2 run rerun_ros_bridge rerun_bridge --ros-args --params-file config/example.yaml`.
+
+Then view:
 
 ```bash
 rerun --serve-web rerun+http://<host>:9876/proxy --web-viewer-port 9090   # browser at http://<host>:9090
 rerun --connect rerun+http://<host>:9876/proxy                            # native viewer
 ```
 
-See `config/example.yaml` for all parameters.
+## Parameters
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `application_id` | `ros` | Rerun application id |
+| `serve_grpc` | `true` | serve the live gRPC stream |
+| `grpc_bind`, `grpc_port` | `0.0.0.0`, `9876` | where the gRPC server listens |
+| `server_memory_limit` | `512MiB` | backlog kept for viewers that connect later |
+| `save_rrd`, `recording_dir` | `false`, `""` | also write an `.rrd` file into this directory |
+| `image_topics`, `image_entities` | `[]` | `sensor_msgs/Image` topics and their entity paths |
+| `compressed_image_topics`, `compressed_image_entities` | `[]` | `sensor_msgs/CompressedImage` topics and entity paths |
+| `image_rate_hz` | `5.0` | maximum logging rate per image topic |
+| `image_max_width` | `640` | downscale wider frames; `0` disables |
+| `joint_states_topic`, `joint_states_entity` | `""`, `joints` | joint state topic and entity prefix |
+| `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |
+
+See [`config/example.yaml`](config/example.yaml).
+
+## Tests
+
+```bash
+colcon test --packages-select rerun_ros_bridge
+```
+
+## License
+
+Apache-2.0.
