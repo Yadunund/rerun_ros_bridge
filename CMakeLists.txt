@@ -35,6 +35,16 @@ rclcpp_components_register_node(rerun_bridge_component
   EXECUTABLE rerun_bridge
 )
 
+if(APPLE)
+  # ROS message packages export their Python bindings as link dependencies. On
+  # macOS those libraries reference Python symbols that only resolve inside a
+  # Python process, so loading them aborts a C++ executable. Drop the libraries
+  # nothing here uses.
+  foreach(target rerun_bridge_component rerun_bridge)
+    target_link_options(${target} PRIVATE -Wl,-dead_strip_dylibs)
+  endforeach()
+endif()
+
 install(TARGETS rerun_bridge_component
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib

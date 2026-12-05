@@ -1,0 +1,40 @@
+[workspace]
+name = "rerun_ros_bridge"
+description = "A generic ROS 2 to Rerun bridge, as a composable node"
+license = "Apache-2.0"
+channels = ["conda-forge", "https://prefix.dev/robostack-lyrical"]
+platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
+version = "0.1.0"
+
+[dependencies]
+# robostack-lyrical only publishes Python 3.14 builds.
+python = "3.14.*"
+
+# Build tooling
+colcon-common-extensions = "*"
+cmake = ">=3.30,<4"
+ninja = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+
+# Rerun: C++ SDK to build against, CLI for the viewer
+librerun-sdk = "0.37.*"
+rerun-sdk = "0.37.*"
+
+# ROS 2 Lyrical: what the package depends on, plus ros2 run to start it
+ros-lyrical-ament-cmake = "*"
+ros-lyrical-ament-cmake-gtest = "*"
+ros-lyrical-rclcpp = "*"
+ros-lyrical-rclcpp-components = "*"
+ros-lyrical-sensor-msgs = "*"
+ros-lyrical-rosidl-typesupport-introspection-cpp = "*"
+ros-lyrical-rmw = "*"
+ros-lyrical-ros2run = "*"
+# A middleware to run on: ROS 2's default, which needs no router.
+ros-lyrical-rmw-fastrtps-cpp = "*"
+
+[tasks]
+build = "colcon build --symlink-install --cmake-args -G Ninja"
+test = { cmd = "colcon test --event-handlers console_direct+ && colcon test-result --verbose", depends-on = ["build"] }
+example = { cmd = "bash -c 'source install/setup.bash && ros2 run rerun_ros_bridge rerun_bridge --ros-args --params-file config/example.yaml'", depends-on = ["build"] }
+viewer = "rerun --serve-web rerun+http://127.0.0.1:9876/proxy --web-viewer-port 9090"

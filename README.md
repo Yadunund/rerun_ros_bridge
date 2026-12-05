@@ -1,5 +1,7 @@
 # rerun_ros_bridge
 
+[![CI](https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml)
+
 A generic ROS 2 → [Rerun](https://rerun.io) bridge, written in C++ as a composable node.
 
 - **Zero-copy from your cameras.** Load it into the same container as your image publishers
@@ -10,7 +12,8 @@ A generic ROS 2 → [Rerun](https://rerun.io) bridge, written in C++ as a compos
   path). Any message type can be logged as text, including application types the bridge was
   never compiled against.
 
-Tested with ROS 2 Lyrical, `rmw_zenoh`, and the Rerun C++ SDK 0.37.
+Built and tested with ROS 2 Lyrical and the Rerun C++ SDK 0.37 on Linux (x86-64, arm64) and
+macOS (arm64), and used with `rmw_zenoh`.
 
 ## Background
 
@@ -109,10 +112,22 @@ applies padding removal and downscaling).
 | `sensor_msgs/JointState` | `Scalars` per joint | |
 | any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime |
 
+## Quick start
+
+With [pixi](https://pixi.sh), the repository brings its own ROS 2 and Rerun:
+
+```bash
+pixi run test      # build and run the unit tests
+pixi run example   # start the bridge with config/example.yaml
+pixi run viewer    # in another terminal: web viewer at http://localhost:9090
+```
+
+CI runs `pixi run test` from the lockfile on Linux x86-64, Linux arm64 and macOS arm64.
+
 ## Usage
 
-Clone into a ROS 2 workspace and build. It needs the Rerun C++ SDK (`rerun_sdk` CMake package,
-for example `librerun-sdk` from conda-forge).
+To use it in your own ROS 2 workspace, clone it there and build. It needs the Rerun C++ SDK
+(the `rerun_sdk` CMake package, for example `librerun-sdk` from conda-forge).
 
 ```bash
 colcon build --packages-select rerun_ros_bridge

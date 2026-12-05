@@ -1,0 +1,7 @@
+# pixi
+.pixi/
+
+# colcon
+build/
+install/
+log/
