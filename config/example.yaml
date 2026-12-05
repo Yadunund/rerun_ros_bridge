@@ -11,8 +11,10 @@
     image_entities: ["cameras/front"]
     image_rate_hz: 5.0        # per image topic
     image_max_width: 640      # downscale larger frames for the live stream; 0 disables
-    compressed_image_topics: []
-    compressed_image_entities: []
+    # Leave a list parameter out rather than setting it to []: an empty YAML list
+    # has no type, and ROS 2 rejects it.
+    # compressed_image_topics: ["/camera/image_raw/compressed"]
+    # compressed_image_entities: ["cameras/front_compressed"]
     text_topics: ["/diagnostics"]
     text_entities: ["diagnostics"]
     text_modes: ["log"]         # log (append) | document (latest)
