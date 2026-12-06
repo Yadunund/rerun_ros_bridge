@@ -25,7 +25,12 @@ int main(int argc, char * argv[])
     // groups would idle, and the executor's own default is one per core.
     size_t groups = 0;
     node->get_node_base_interface()->for_each_callback_group(
-      [&groups](rclcpp::CallbackGroup::SharedPtr) {++groups;});
+      [&groups](rclcpp::CallbackGroup::SharedPtr group) {
+        // Groups left out of the executor hold subscriptions that timers take from.
+        if (group->automatically_add_to_executor_with_node()) {
+          ++groups;
+        }
+      });
     size_t threads =
       std::clamp<size_t>(groups, 1, std::max<size_t>(1, std::thread::hardware_concurrency()));
     if (const char * env = std::getenv("RERUN_BRIDGE_THREADS")) {

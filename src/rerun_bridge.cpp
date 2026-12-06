@@ -255,13 +255,10 @@ private:
     for (size_t i = 0; i < topics.size(); ++i) {
       const std::string entity = i < entities.size() ? entities[i] : topics[i];
       raw_image_entities_.insert(entity);
-      auto group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-      rclcpp::SubscriptionOptions opts;
-      opts.callback_group = group;
-      image_subs_.push_back(create_subscription<sensor_msgs::msg::Image>(
-        topics[i], rclcpp::SensorDataQoS(),
-        [this, entity](sensor_msgs::msg::Image::ConstSharedPtr msg) {on_image(entity, *msg);},
-        opts));
+      image_subs_.push_back(subscribe_rate_limited<sensor_msgs::msg::Image>(
+        topics[i], rclcpp::SensorDataQoS(), entity, image_period_,
+        create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive),
+        [this, entity](const sensor_msgs::msg::Image & msg) {on_image(entity, msg);}));
     }
   }
 
@@ -321,14 +318,12 @@ private:
   {
     for (size_t i = 0; i < topics.size(); ++i) {
       const std::string entity = i < entities.size() ? entities[i] : topics[i];
-      auto group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-      rclcpp::SubscriptionOptions opts;
-      opts.callback_group = group;
-      compressed_subs_.push_back(create_subscription<sensor_msgs::msg::CompressedImage>(
-        topics[i], rclcpp::SensorDataQoS(),
-        [this, entity](sensor_msgs::msg::CompressedImage::ConstSharedPtr msg) {
-          on_compressed_image(entity, *msg);
-        }, opts));
+      compressed_subs_.push_back(subscribe_rate_limited<sensor_msgs::msg::CompressedImage>(
+        topics[i], rclcpp::SensorDataQoS(), entity, image_period_,
+        create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive),
+        [this, entity](const sensor_msgs::msg::CompressedImage & msg) {
+          on_compressed_image(entity, msg);
+        }));
     }
   }
 
@@ -395,9 +390,6 @@ private:
 
   void on_image(const std::string & entity, const sensor_msgs::msg::Image & msg)
   {
-    if (!due(entity, image_period_)) {
-      return;
-    }
     const auto info = lookup_encoding(msg.encoding);
     if (!info) {
       RCLCPP_WARN_ONCE(get_logger(), "Unsupported image encoding '%s' on %s", msg.encoding.c_str(),
@@ -439,9 +431,6 @@ private:
 
   void on_compressed_image(const std::string & entity, const sensor_msgs::msg::CompressedImage & msg)
   {
-    if (!due(entity, image_period_)) {
-      return;
-    }
     set_time();
     // ROS formats look like "jpeg", "rgb8; jpeg compressed bgr8", "16UC1; png compressed" or
     // "16UC1; compressedDepth png". Single-channel 16-bit or float PNGs are depth: logged as
@@ -680,9 +669,8 @@ private:
   }
 
   // A typed subscription in `group`, created once the topic's type is known: rmw
-  // deserializes straight into the message (no serialized copy in between), a
-  // rate-limited message costs nothing more, and a publisher in the same process
-  // hands frames over by pointer.
+  // deserializes straight into the message (no serialized copy in between), and a
+  // publisher in the same process hands frames over by pointer.
   template<typename MessageT, typename Handler>
   rclcpp::SubscriptionBase::SharedPtr subscribe_typed(
     const std::string & topic, rclcpp::CallbackGroup::SharedPtr group, Handler handler)
@@ -694,14 +682,64 @@ private:
       [handler](typename MessageT::ConstSharedPtr msg) {handler(*msg);}, opts);
   }
 
+  // A typed subscription logged at most once per `period` per entity.
+  //
+  // Over the middleware, its queue holds one message and a timer in `group` takes the
+  // newest one every `period`. The middleware keeps messages serialized until they are
+  // taken, so the ones that arrive between takes replace each other in its queue and are
+  // never deserialized. The subscription sits in a callback group no executor runs, so
+  // only the timer takes from it.
+  //
+  // Intra-process messages arrive by pointer and bypass the middleware's queue, so with
+  // intra-process comms, and with no limit, every message reaches a callback and the
+  // limit drops it there.
+  template<typename MessageT, typename Handler>
+  rclcpp::SubscriptionBase::SharedPtr subscribe_rate_limited(
+    const std::string & topic, rclcpp::QoS qos, const std::string & entity,
+    std::chrono::duration<double> period, rclcpp::CallbackGroup::SharedPtr group, Handler handler)
+  {
+    rclcpp::SubscriptionOptions opts;
+    if (period.count() <= 0.0 || get_node_options().use_intra_process_comms()) {
+      opts.callback_group = std::move(group);
+      return create_subscription<MessageT>(
+        topic, qos,
+        [this, entity, period, handler](typename MessageT::ConstSharedPtr msg) {
+          if (due(entity, period)) {
+            handler(*msg);
+          }
+        }, opts);
+    }
+    opts.callback_group = create_callback_group(
+      rclcpp::CallbackGroupType::MutuallyExclusive, /*automatically_add_to_executor_with_node=*/false);
+    auto sub = create_subscription<MessageT>(
+      topic, qos.keep_last(1), [](typename MessageT::ConstSharedPtr) {}, opts);
+    // Reused across takes, so deserialization fills buffers that already have capacity.
+    // The timer's group is mutually exclusive, so takes never overlap.
+    auto msg = std::make_shared<MessageT>();
+    std::lock_guard<std::mutex> lock(poll_mutex_);
+    poll_timers_.push_back(create_wall_timer(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(period),
+      [sub, msg, handler]() {
+        rclcpp::MessageInfo info;
+        if (sub->take(*msg, info)) {
+          handler(*msg);
+        }
+      }, group));
+    // The node holds callback groups weakly and a timer does not own its group, so the
+    // group is kept alive here.
+    poll_groups_.push_back(std::move(group));
+    return sub;
+  }
+
   void subscribe_spatial(
     const std::string & topic, const std::string & type, const std::string & entity,
     rclcpp::CallbackGroup::SharedPtr group)
   {
     rclcpp::SubscriptionBase::SharedPtr sub;
     if (type == "sensor_msgs/msg/PointCloud2") {
-      sub = subscribe_typed<sensor_msgs::msg::PointCloud2>(
-        topic, group, [this, entity, topic](const sensor_msgs::msg::PointCloud2 & msg) {
+      sub = subscribe_rate_limited<sensor_msgs::msg::PointCloud2>(
+        topic, qos_matching_publishers(topic), entity, pointcloud_period_, group,
+        [this, entity, topic](const sensor_msgs::msg::PointCloud2 & msg) {
           on_pointcloud(topic, entity, msg);
         });
     } else if (type == "nav_msgs/msg/OccupancyGrid") {
@@ -737,8 +775,9 @@ private:
           rec_.log(entity, path_to_line_strip(msg, path_radius_), rerun::CoordinateFrame(in_frame));
         });
     } else if (type == "sensor_msgs/msg/LaserScan") {
-      sub = subscribe_typed<sensor_msgs::msg::LaserScan>(
-        topic, group, [this, entity, topic](const sensor_msgs::msg::LaserScan & msg) {
+      sub = subscribe_rate_limited<sensor_msgs::msg::LaserScan>(
+        topic, qos_matching_publishers(topic), entity, laserscan_period_, group,
+        [this, entity, topic](const sensor_msgs::msg::LaserScan & msg) {
           on_laserscan(topic, entity, msg);
         });
     } else if (type == "nav_msgs/msg/Odometry") {
@@ -801,9 +840,6 @@ private:
   void on_pointcloud(
     const std::string & topic, const std::string & entity, const sensor_msgs::msg::PointCloud2 & msg)
   {
-    if (!due(entity, pointcloud_period_)) {
-      return;
-    }
     const std::string in_frame = frame(msg.header.frame_id);
     if (in_frame.empty()) {
       warn_once(topic, "message without a frame_id");
@@ -821,9 +857,6 @@ private:
   void on_laserscan(
     const std::string & topic, const std::string & entity, const sensor_msgs::msg::LaserScan & msg)
   {
-    if (!due(entity, laserscan_period_)) {
-      return;
-    }
     const std::string in_frame = frame(msg.header.frame_id);
     if (in_frame.empty()) {
       warn_once(topic, "message without a frame_id");
@@ -974,8 +1007,11 @@ private:
   std::unordered_map<std::string, std::tuple<float, float, float, float, float, float, std::string>>
   pinholes_;
 
-  std::vector<rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr> image_subs_;
-  std::vector<rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr> compressed_subs_;
+  std::vector<rclcpp::SubscriptionBase::SharedPtr> image_subs_;
+  std::vector<rclcpp::SubscriptionBase::SharedPtr> compressed_subs_;
+  std::mutex poll_mutex_;
+  std::vector<rclcpp::TimerBase::SharedPtr> poll_timers_;
+  std::vector<rclcpp::CallbackGroup::SharedPtr> poll_groups_;
   std::vector<rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr> camera_info_subs_;
   std::set<std::string> raw_image_entities_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;

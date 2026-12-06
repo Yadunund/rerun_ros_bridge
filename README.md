@@ -89,6 +89,12 @@ flowchart LR
      introspection typesupport at runtime, subscribes with a generic (serialized)
      subscription, and renders each message as YAML. Topics are retried every second until
      they appear.
+   - Rate-limited images, compressed images, point clouds and laser scans are taken, not
+     delivered: each subscription keeps one message and a timer takes the newest at the
+     topic's rate. The middleware holds messages serialized until they are taken, so frames
+     that arrive between takes replace each other there and are never deserialized. With
+     `use_intra_process_comms` (frames already arrive by pointer) or a rate of `0`, every
+     message reaches a callback and the limit drops it there.
    - Discovered subscriptions copy their publishers' QoS: reliable only when every publisher
      is, transient-local only when every publisher is, so latched and best-effort topics both
      match and a latched topic's current value arrives on subscribe.
