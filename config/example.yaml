@@ -2,6 +2,7 @@
 /**:
   ros__parameters:
     application_id: my_robot
+    mode: record                # record (scrub back through history) | live (viewer keeps only the newest frame)
     serve_grpc: true          # viewer connects to rerun+http://<host>:<grpc_port>/proxy
     grpc_port: 9876
     server_memory_limit: 64MiB  # backlog a newly connected viewer receives

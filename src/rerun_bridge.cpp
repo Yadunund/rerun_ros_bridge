@@ -16,11 +16,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -77,6 +80,14 @@ public:
     const bool newest_first = declare_parameter<bool>("playback_newest_first", true);
     const bool save = declare_parameter<bool>("save_rrd", false);
     const auto recording_dir = declare_parameter<std::string>("recording_dir", "");
+    // "record" keeps every frame on the timeline, so the viewer can scrub back through it
+    // and holds all of it. "live" logs sensor and state data as static: the viewer keeps
+    // only the newest frame per entity, so its memory stays flat.
+    const auto mode = declare_parameter<std::string>("mode", "record");
+    live_ = mode == "live";
+    if (!live_ && mode != "record") {
+      RCLCPP_WARN(get_logger(), "Unknown mode '%s', using record", mode.c_str());
+    }
 
     image_period_ = std::chrono::duration<double>(
       1.0 / std::max(0.01, declare_parameter<double>("image_rate_hz", 5.0)));
@@ -125,6 +136,13 @@ public:
     setup_sinks(serve, bind_ip, port, memory_limit, newest_first, save, recording_dir);
     // ROS frames are right-handed with z up (REP 103).
     rec_.log_static("/", rerun::ViewCoordinates::RIGHT_HAND_Z_UP);
+    if (live_ && relog_period_.count() > 0.0) {
+      // Live data is all static, and the server drops the oldest static data first, so
+      // what is logged once (the view coordinates, the robot model, static transforms)
+      // is logged again to stay in the backlog for viewers that connect later.
+      add_timer(relog_period_, [this]() {relog_live_state();},
+        create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive));
+    }
 
     // A saved Rerun blueprint (.rbl) to send as the viewer layout.
     const auto blueprint_file = declare_parameter<std::string>("blueprint_file", "");
@@ -249,8 +267,8 @@ private:
       RCLCPP_ERROR(get_logger(), "Failed to set up Rerun sinks: %s", err.description.c_str());
       return;
     }
-    RCLCPP_INFO(get_logger(), "Rerun: grpc=%s port=%u backlog=%s playback=%s rrd=%s",
-      serve ? "on" : "off", port, memory_limit.c_str(),
+    RCLCPP_INFO(get_logger(), "Rerun: mode=%s grpc=%s port=%u backlog=%s playback=%s rrd=%s",
+      live_ ? "live" : "record", serve ? "on" : "off", port, memory_limit.c_str(),
       newest_first ? "newest-first" : "oldest-first",
       rrd_path_.empty() ? "off" : rrd_path_.c_str());
   }
@@ -317,7 +335,7 @@ private:
     // Column-major K.
     const rerun::components::PinholeProjection image_from_camera(
       std::array<float, 9>{fx, 0.f, 0.f, 0.f, fy, 0.f, cx, cy, 1.f});
-    rec_.log(entity, rerun::Pinhole(image_from_camera)
+    log_state(entity, rerun::Pinhole(image_from_camera)
       .with_resolution(width, height)
       .with_camera_xyz(camera_axes())
       .with_parent_frame(camera_frame));
@@ -383,6 +401,33 @@ private:
     }
   }
 
+  // Sensor and state data: on the timeline in record mode, static (newest only) in live mode.
+  template<typename... Ts>
+  void log_state(const std::string & entity, const Ts &... as_components)
+  {
+    rec_.log_with_static(entity, live_, as_components...);
+  }
+
+  void relog_live_state()
+  {
+    rec_.log_static("/", rerun::ViewCoordinates::RIGHT_HAND_Z_UP);
+    std::string description;
+    std::vector<geometry_msgs::msg::TransformStamped> transforms;
+    {
+      std::lock_guard<std::mutex> lock(tf_mutex_);
+      description = description_;
+      for (const auto & [child, t] : static_transforms_) {
+        transforms.push_back(t);
+      }
+    }
+    if (!description.empty()) {
+      log_description(description);
+    }
+    for (const auto & t : transforms) {
+      log_transform(t, frame(t.child_frame_id), true);
+    }
+  }
+
   // A ROS frame id as a Rerun transform frame: tf2 ignores a leading slash, the
   // configured prefix is dropped so TF frames match URDF link names, and an empty
   // id falls back to default_frame.
@@ -431,10 +476,10 @@ private:
     set_time();
     const auto datatype = static_cast<rerun::encodings::ChannelDatatype>(info->channel_datatype);
     if (info->layout == PixelLayout::kDepth) {
-      rec_.log(entity, rerun::DepthImage(std::move(bytes), resolution, datatype)
+      log_state(entity, rerun::DepthImage(std::move(bytes), resolution, datatype)
         .with_meter(info->depth_meter));
     } else {
-      rec_.log(entity, rerun::Image(std::move(bytes), resolution,
+      log_state(entity, rerun::Image(std::move(bytes), resolution,
         static_cast<rerun::encodings::ColorModel>(info->color_model), datatype));
     }
   }
@@ -456,14 +501,14 @@ private:
       if (msg.data.size() <= skip) {
         return;
       }
-      rec_.log(entity, rerun::EncodedDepthImage()
+      log_state(entity, rerun::EncodedDepthImage()
         .with_blob(rerun::components::Blob(rerun::Collection<uint8_t>::borrow(
           msg.data.data() + skip, msg.data.size() - skip)))
         .with_media_type(rerun::MediaType::png()));
       return;
     }
     // Borrowed, not copied: log() serialises synchronously before returning.
-    rec_.log(entity, rerun::EncodedImage::from_bytes(
+    log_state(entity, rerun::EncodedImage::from_bytes(
       rerun::Collection<uint8_t>::borrow(msg.data.data(), msg.data.size()),
       png ? rerun::MediaType::png() : rerun::MediaType::jpeg()));
   }
@@ -496,13 +541,7 @@ private:
     // A link on any other joint, such as a floating one a calibration publishes, still
     // takes its transform from /tf_static.
     std::set<std::string> links = fixed_joint_children(msg.data);
-    // The importer picks the format from the file name and resolves package:// meshes
-    // through the ROS environment.
-    const auto err = rec_.try_log_file_from_contents(
-      "robot.urdf", reinterpret_cast<const std::byte *>(msg.data.data()), msg.data.size(),
-      robot_entity_, true);
-    if (err.is_err()) {
-      RCLCPP_ERROR(get_logger(), "Could not log the robot description: %s", err.description.c_str());
+    if (!log_description(msg.data)) {
       return;
     }
     RCLCPP_INFO(get_logger(), "Logged the robot description at %s (%zu links on fixed joints)",
@@ -513,6 +552,9 @@ private:
       std::lock_guard<std::mutex> lock(tf_mutex_);
       urdf_links_ = std::move(links);
       have_description_ = true;
+      if (live_) {
+        description_ = msg.data;
+      }
       pending.swap(pending_static_);
     }
     for (const auto & t : pending) {
@@ -521,6 +563,20 @@ private:
         log_transform(t, child, true);
       }
     }
+  }
+
+  bool log_description(const std::string & urdf)
+  {
+    // The importer picks the format from the file name and resolves package:// meshes
+    // through the ROS environment.
+    const auto err = rec_.try_log_file_from_contents(
+      "robot.urdf", reinterpret_cast<const std::byte *>(urdf.data()), urdf.size(),
+      robot_entity_, true);
+    if (err.is_err()) {
+      RCLCPP_ERROR(get_logger(), "Could not log the robot description: %s", err.description.c_str());
+      return false;
+    }
+    return true;
   }
 
   // One entity per child frame, so static transforms (which replace earlier static data on
@@ -570,11 +626,11 @@ private:
       .with_parent_frame(frame(t.header.frame_id))
       .with_child_frame(child);
     const std::string entity = "tf/" + child;
-    if (is_static) {
-      rec_.log_static(entity, transform);
-    } else {
-      rec_.log(entity, transform);
+    if (is_static && live_) {
+      std::lock_guard<std::mutex> lock(tf_mutex_);
+      static_transforms_[child] = t;
     }
+    rec_.log_with_static(entity, is_static || live_, transform);
   }
 
   // Follow the publishers' QoS so one subscription suits both latched
@@ -671,7 +727,7 @@ private:
           rec_.log(entity, rerun::TextLog(text));
         } else {
           // A fenced block keeps the YAML's line breaks and indentation.
-          rec_.log(entity, rerun::TextDocument("```yaml\n" + text + "\n```")
+          log_state(entity, rerun::TextDocument("```yaml\n" + text + "\n```")
             .with_media_type(rerun::MediaType::markdown()));
         }
       }, opts);
@@ -681,13 +737,17 @@ private:
   // A timer in `group`, kept for the node's lifetime. The node holds callback groups
   // weakly and a timer does not own its group, so the group is kept alive here too.
   template<typename Callback>
-  void add_timer(
-    std::chrono::duration<double> period, Callback callback, rclcpp::CallbackGroup::SharedPtr group)
+  rclcpp::TimerBase::SharedPtr add_timer(
+    std::chrono::duration<double> period, Callback callback, rclcpp::CallbackGroup::SharedPtr group,
+    bool autostart = true)
   {
+    auto timer = create_wall_timer(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(period), std::move(callback), group,
+      autostart);
     std::lock_guard<std::mutex> lock(timers_mutex_);
-    timers_.push_back(create_wall_timer(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(period), std::move(callback), group));
+    timers_.push_back(timer);
     timer_groups_.push_back(std::move(group));
+    return timer;
   }
 
   // `handler` as a callback taking the message by pointer. For a latched topic (QoS
@@ -743,11 +803,14 @@ private:
 
   // A typed subscription logged at most once per `period` per entity.
   //
-  // Over the middleware, its queue holds one message and a timer in `group` takes the
-  // newest one every `period`. The middleware keeps messages serialized until they are
-  // taken, so the ones that arrive between takes replace each other in its queue and are
-  // never deserialized. The subscription sits in a callback group no executor runs, so
-  // only the timer takes from it.
+  // Over the middleware, its queue holds one message, which timers in `group` take. The
+  // middleware keeps messages serialized until they are taken, so the ones that arrive
+  // between takes replace each other in its queue and are never deserialized. The
+  // subscription sits in a callback group no executor runs, so only the timers take from it:
+  // - a message that arrives once `period` has passed since the last take is taken at
+  //   once: the middleware's new-message event starts a one-shot timer;
+  // - one that arrives sooner waits in the queue for a timer that fires `period` after the
+  //   last take, so the newest message is taken as soon as the entity is due.
   //
   // Intra-process messages arrive by pointer and bypass the middleware's queue, so with
   // intra-process comms, and with no limit, every message reaches a callback and the
@@ -773,16 +836,56 @@ private:
       rclcpp::CallbackGroupType::MutuallyExclusive, /*automatically_add_to_executor_with_node=*/false);
     auto sub = create_subscription<MessageT>(
       topic, qos.keep_last(1), [](typename MessageT::ConstSharedPtr) {}, opts);
-    // Reused across takes, so deserialization fills buffers that already have capacity.
-    // The timer's group is mutually exclusive, so takes never overlap, and a latched
-    // topic's relog timer never runs during a take.
-    auto msg = std::make_shared<MessageT>();
-    add_timer(period, [sub, msg, callback]() {
-        rclcpp::MessageInfo info;
-        if (sub->take(*msg, info)) {
-          callback(msg);
+    struct Taker
+    {
+      // Reused across takes, so deserialization fills buffers that already have capacity.
+      std::shared_ptr<MessageT> msg = std::make_shared<MessageT>();
+      // Steady-clock nanoseconds of the last take; read by the middleware's thread.
+      std::atomic<int64_t> last_take{std::numeric_limits<int64_t>::min() / 2};
+      rclcpp::TimerBase::SharedPtr due_timer;
+      rclcpp::TimerBase::SharedPtr arrival_timer;
+    };
+    const auto taker = std::make_shared<Taker>();
+    const int64_t period_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(period).count();
+    const auto now_ns = []() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+      };
+    // Both timers run in `group`, which is mutually exclusive, so takes never overlap, and a
+    // latched topic's relog timer never runs during a take. Timers fire late, never early,
+    // so a take on the due timer always finds the period over.
+    auto take = [sub, callback, period_ns, now_ns, weak = std::weak_ptr<Taker>(taker)]() {
+        auto t = weak.lock();
+        const int64_t now = now_ns();
+        if (!t || now - t->last_take.load() < period_ns) {
+          return;
         }
-      }, std::move(group));
+        rclcpp::MessageInfo info;
+        if (!sub->take(*t->msg, info)) {
+          return;
+        }
+        t->last_take.store(now);
+        t->due_timer->reset();
+        callback(t->msg);
+      };
+    taker->due_timer = add_timer(period, take, group);
+    taker->arrival_timer = add_timer(std::chrono::microseconds(1),
+      [take, weak = std::weak_ptr<Taker>(taker)]() {
+        if (auto t = weak.lock()) {
+          t->arrival_timer->cancel();
+        }
+        take();
+      }, std::move(group), /*autostart=*/false);
+    // Runs on the middleware's thread: it only starts the one-shot timer.
+    sub->set_on_new_message_callback(
+      [period_ns, now_ns, weak = std::weak_ptr<Taker>(taker)](size_t) {
+        auto t = weak.lock();
+        if (t && now_ns() - t->last_take.load() >= period_ns) {
+          t->arrival_timer->reset();
+        }
+      });
+    // Kept for the node's lifetime, like the timers.
+    rate_limited_takers_.push_back(taker);
     return sub;
   }
 
@@ -812,15 +915,20 @@ private:
             return;
           }
           set_time();
-          rec_.log(entity, occupancy_grid_to_grid_map(msg, colormap), rerun::CoordinateFrame(in_frame));
+          log_state(entity, occupancy_grid_to_grid_map(msg, colormap), rerun::CoordinateFrame(in_frame));
         });
     } else if (type == "nav_msgs/msg/Path") {
       sub = subscribe_typed<nav_msgs::msg::Path>(
         topic, qos, group, [this, entity, topic](const nav_msgs::msg::Path & msg) {
           set_time();
           if (msg.poses.empty()) {
-            // Planners publish an empty path to retract the previous one.
-            rec_.log(entity, rerun::Clear::FLAT);
+            // Planners publish an empty path to retract the previous one. Static data
+            // is replaced, not cleared, so live mode logs an empty strip.
+            if (live_) {
+              rec_.log_static(entity, rerun::LineStrips3D::clear_fields());
+            } else {
+              rec_.log(entity, rerun::Clear::FLAT);
+            }
             return;
           }
           const std::string in_frame = frame(msg.header.frame_id);
@@ -828,7 +936,7 @@ private:
             warn_once(topic, "message without a frame_id");
             return;
           }
-          rec_.log(entity, path_to_line_strip(msg, path_radius_), rerun::CoordinateFrame(in_frame));
+          log_state(entity, path_to_line_strip(msg, path_radius_), rerun::CoordinateFrame(in_frame));
         });
     } else if (type == "sensor_msgs/msg/LaserScan") {
       sub = subscribe_rate_limited<sensor_msgs::msg::LaserScan>(
@@ -907,7 +1015,7 @@ private:
     if (!cloud.colors.empty()) {
       points = std::move(points).with_colors(std::move(cloud.colors));
     }
-    rec_.log(entity, points, rerun::CoordinateFrame(in_frame));
+    log_state(entity, points, rerun::CoordinateFrame(in_frame));
   }
 
   void on_laserscan(
@@ -920,7 +1028,7 @@ private:
     }
     auto points = laserscan_to_points(msg);
     set_time();
-    rec_.log(entity, rerun::Points3D(std::move(points)), rerun::CoordinateFrame(in_frame));
+    log_state(entity, rerun::Points3D(std::move(points)), rerun::CoordinateFrame(in_frame));
   }
 
   // The pose of the odometry child frame as an arrow in the odometry frame, and the
@@ -939,11 +1047,11 @@ private:
     }
     set_time();
     const rerun::CoordinateFrame coordinate_frame(in_frame);
-    rec_.log(entity, pose_to_arrow(msg.pose.pose, pose_arrow_length_, pose_arrow_radius_),
+    log_state(entity, pose_to_arrow(msg.pose.pose, pose_arrow_length_, pose_arrow_radius_),
       coordinate_frame);
     trail.add(in_frame, msg.pose.pose.position);
     if (trail.size() >= 2) {
-      rec_.log(entity + "/trail", trail.strip(path_radius_), coordinate_frame);
+      log_state(entity + "/trail", trail.strip(path_radius_), coordinate_frame);
     }
   }
 
@@ -961,7 +1069,7 @@ private:
     }
     set_time();
     const rerun::CoordinateFrame coordinate_frame(in_frame);
-    rec_.log(entity, pose_to_arrow(pose, pose_arrow_length_, pose_arrow_radius_), coordinate_frame);
+    log_state(entity, pose_to_arrow(pose, pose_arrow_length_, pose_arrow_radius_), coordinate_frame);
     if (with_covariance == nullptr) {
       return;
     }
@@ -971,7 +1079,7 @@ private:
       warn_once(topic, "covariance is not finite");
       return;
     }
-    rec_.log(entity + "/covariance", *ellipsoid, coordinate_frame);
+    log_state(entity + "/covariance", *ellipsoid, coordinate_frame);
   }
 
   // camera_xyz names what the camera frame's x, y and z axes point at, one
@@ -1033,6 +1141,7 @@ private:
   std::chrono::duration<double> marker_period_{0.0};
   std::chrono::duration<double> text_period_{0.0};
   std::chrono::duration<double> relog_period_{10.0};
+  bool live_{false};
   uint32_t image_max_width_{640};
   size_t pointcloud_stride_{1};
   size_t pointcloud_max_points_{100000};
@@ -1050,6 +1159,9 @@ private:
   std::mutex tf_mutex_;
   bool expect_description_{false};
   bool have_description_{false};
+  // Kept in live mode, to log again for viewers that connect later.
+  std::string description_;
+  std::map<std::string, geometry_msgs::msg::TransformStamped> static_transforms_;
   std::set<std::string> urdf_links_;
   std::vector<geometry_msgs::msg::TransformStamped> pending_static_;
   LastLogged tf_last_logged_;
@@ -1065,6 +1177,7 @@ private:
     std::pair<std::tuple<float, float, float, float, float, float, std::string>,
     std::chrono::steady_clock::time_point>> pinholes_;
 
+  std::vector<std::shared_ptr<void>> rate_limited_takers_;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> image_subs_;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> compressed_subs_;
   std::mutex timers_mutex_;

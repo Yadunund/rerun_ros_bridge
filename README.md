@@ -54,7 +54,7 @@ flowchart LR
   subgraph container["Component container (one process, intra-process comms)"]
     PUB["your publishers<br/>(camera drivers, ...)"]
     subgraph bridge["RerunBridge node"]
-      SUBS["subscriptions<br/>one callback group each;<br/>rate-limited sensors taken on a timer"]
+      SUBS["subscriptions<br/>one callback group each;<br/>rate-limited sensors taken when due"]
       IMG["image conversion<br/>encoding table · row padding ·<br/>endianness · stride downscale"]
       SPA["spatial conversion<br/>clouds · scans · grids · paths ·<br/>odometry · poses · markers"]
       TF["robot model and TF<br/>URDF importer · named frames"]
@@ -84,10 +84,11 @@ flowchart LR
    states. Image, camera info and joint state topics use sensor-data QoS; discovered topics
    follow their publishers' QoS (below).
    - **Rate-limited sensors are taken, not delivered.** Images, compressed images, point clouds
-     and laser scans with a rate limit keep one message in their subscription's queue, and a
-     timer takes the newest one at the topic's rate. The middleware holds messages serialized
-     until they are taken, so frames that arrive between takes replace each other there and are
-     never deserialized. A 30 Hz camera logged at 5 Hz costs five deserializations a second, not
+     and laser scans with a rate limit keep one message in their subscription's queue. A message
+     that arrives once the topic is due is taken at once (the middleware's new-message event
+     starts a one-shot timer); one that arrives sooner is taken by a timer that fires a period
+     after the last take. The middleware holds messages serialized until they are taken, so
+     frames that arrive between takes replace each other there and are never deserialized. A 30 Hz camera logged at 5 Hz costs five deserializations a second, not
      thirty. With `use_intra_process_comms` (frames already arrive by pointer) or a rate of `0`,
      every message reaches a callback and the limit drops it there.
 2. **Convert.**
@@ -237,7 +238,8 @@ Without one, Rerun arranges views automatically.
 | `application_id` | `ros` | Rerun application id |
 | `serve_grpc` | `true` | serve the live gRPC stream |
 | `grpc_bind`, `grpc_port` | `0.0.0.0`, `9876` | where the gRPC server listens |
-| `server_memory_limit` | `64MiB` | backlog kept for viewers that connect later |
+| `mode` | `record` | `record` keeps every frame on the timeline so the viewer can scrub back; `live` logs sensor and state data as static, so the viewer holds only the newest frame per entity (see [Record or live](#record-or-live)) |
+| `server_memory_limit` | `64MiB` | backlog kept for viewers that connect later; `0` keeps none |
 | `playback_newest_first` | `true` | send a newly connected viewer live data first, then the backlog newest to oldest |
 | `save_rrd`, `recording_dir` | `false`, `""` | also write an `.rrd` file into this directory |
 | `image_topics`, `image_entities` | `[]` | `sensor_msgs/Image` topics and their entity paths |
@@ -261,7 +263,7 @@ Without one, Rerun arranges views automatically.
 | `covariance_sigma` | `2.0` | size of the position covariance ellipse, in standard deviations |
 | `tf_rate_hz`, `joint_states_rate_hz`, `grid_map_rate_hz` | `0` (unlimited) | maximum logging rate per TF child frame, for joint states, and per grid map |
 | `marker_rate_hz`, `text_rate_hz` | `0` (unlimited) | maximum rate at which a marker topic's batches are re-logged (every marker is still recorded), and per text topic (dropped before deserializing; `log` mode loses the dropped entries) |
-| `relog_period` | `10.0` | seconds after which a latched topic's last message (QoS transient local, such as `/map`) and an unchanged camera pinhole are logged again, so they stay in the server's backlog; `0` disables |
+| `relog_period` | `10.0` | seconds after which a latched topic's last message (QoS transient local, such as `/map`) and an unchanged camera pinhole are logged again, so they stay in the server's backlog; in `live` mode the view coordinates, robot model and static transforms are also logged again at this period; `0` disables |
 | `default_frame` | `""` | frame for messages with an empty `header.frame_id`, as RViz uses its fixed frame |
 | `camera_xyz` | `RDF` | what the `camera_info` frame's x, y, z axes point at, one letter each of U/D/R/L/F/B: `RDF` for ROS optical frames, `RUB` for USD-style camera frames |
 | `tf_frame_prefix` | `""` | prefix stripped from TF and header frame ids (e.g. `robot1/`) |
@@ -282,7 +284,8 @@ viewer, usually a browser tab over Wi-Fi.
   the stride so no cloud exceeds ~1.6 MB per message, and `pointcloud_rate_hz` bounds the rate.
 - **Rate limits are cheap.** Images, point clouds and laser scans beyond their rate are dropped
   while still serialized, so a low `image_rate_hz` or `pointcloud_rate_hz` saves the bridge's
-  CPU as well as the viewer's bandwidth. A logged frame is up to one period old.
+  CPU as well as the viewer's bandwidth. A frame that arrives once the entity is due is logged
+  at once; one that arrives sooner waits until the period is over, and a newer frame replaces it.
 - **Rows.** Every logged message is a row the viewer has to compact. TF logs one row per
   transform per message and joint states one per joint, unlimited by default; on a robot with
   many frames set `tf_rate_hz` and `joint_states_rate_hz` (30 is plenty for a viewer).
@@ -299,9 +302,22 @@ viewer, usually a browser tab over Wi-Fi.
   map published once would leave the backlog after a while and a viewer connecting later would
   never see it. A latched topic's last message, and an unchanged camera pinhole, are therefore
   logged again after `relog_period` seconds without an update. Keep `relog_period` shorter
-  than the time `server_memory_limit` holds at your data rate. Latched topics are not logged as
-  static: the server keeps every static message and evicts all temporal data before any of
+  than the time `server_memory_limit` holds at your data rate. In `record` mode latched topics
+  are not logged as static: the server keeps every static message and evicts all temporal data before any of
   them, so a costmap or SLAM map re-published as static would crowd out the cameras.
+- <a id="record-or-live"></a>**Record or live.** In the default `record` mode every frame stays on
+  the timeline, so the viewer's memory grows with the data rate until its own memory limit
+  (`rerun --memory-limit` for the native viewer, the settings panel for the web viewer) drops
+  the oldest. `mode: live` logs images, point clouds, scans, grid maps, paths, poses, odometry,
+  TF, camera pinholes and text documents as static data, which replaces the previous frame on
+  the same entity: the viewer holds the newest frame of each, and its memory stays flat. There
+  is no history to scrub through. Joint state plots and text logs stay on the timeline, since a
+  plot needs history; markers stay on it too, since deleting them relies on recursive clears. The server keeps every static message in its
+  backlog, so in live mode set `server_memory_limit` small (`16MiB`, or `0` for none): a
+  viewer that connects late then waits for the next frame of each topic, and `relog_period`
+  brings it the map, robot model and static transforms. An `.rrd` from `save_rrd` in live mode
+  holds the same static frames and opens showing only the last of each; for a full record,
+  run a second bridge in `record` mode with `serve_grpc: false`.
 - **Batching.** The SDK batches rows into chunks every 0.2 s or 2 MiB by default. On a busy
   robot a larger `RERUN_FLUSH_TICK_SECS` (for example `0.5`) in the bridge's environment means
   fewer, larger chunks for the viewer, at the cost of that much latency.
