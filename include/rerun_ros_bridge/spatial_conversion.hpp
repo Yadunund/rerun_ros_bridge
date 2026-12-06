@@ -32,10 +32,12 @@ struct PointCloudData
   std::vector<rerun::Color> colors;
 };
 
-/// Read every `stride`-th finite point of a little-endian PointCloud2.
-/// Colours come from a packed `rgb`/`rgba` field when present, otherwise from
-/// `intensity` mapped through the turbo colormap (normalised per message).
-PointCloudData pointcloud_to_points(const sensor_msgs::msg::PointCloud2 & msg, size_t stride);
+/// Read every `stride`-th finite point of a little-endian PointCloud2. When
+/// `max_points` is non-zero the stride is raised so at most that many points are
+/// read. Colours come from a packed `rgb`/`rgba` field when present, otherwise
+/// from `intensity` mapped through the turbo colormap (normalised per message).
+PointCloudData pointcloud_to_points(
+  const sensor_msgs::msg::PointCloud2 & msg, size_t stride, size_t max_points = 0);
 
 /// A GridMap with ROS cell values (-1 -> 255 unknown, 0 free, 100 occupied),
 /// posed at the grid origin. The caller supplies the coordinate frame.
@@ -82,7 +84,7 @@ public:
 
 private:
   // Archetype group of a marker type, or "" for types without a conversion.
-  static std::string group_of(int32_t type);
+  static const std::string & group_of(int32_t type);
 
   struct Stored
   {

@@ -39,6 +39,12 @@ std::optional<EncodingInfo> lookup_encoding(const std::string & encoding);
 /// Integer stride that brings `width` under `max_width` (1 when no downscaling applies).
 uint32_t downscale_stride(uint32_t width, uint32_t max_width);
 
+/// Whether pack_image has anything to change: the frame is downscaled, its rows
+/// are padded, or its multi-byte samples are big-endian. Otherwise the ROS buffer
+/// can be handed to Rerun as it is.
+bool needs_repack(
+  uint32_t width, uint32_t step, const EncodingInfo & info, bool is_bigendian, uint32_t max_width);
+
 /// A packed image buffer, ready to hand to the Rerun SDK.
 struct PackedImage
 {

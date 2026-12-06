@@ -87,6 +87,75 @@ TEST(SpatialConversion, PointCloudStrideAndNanSkipping)
   EXPECT_FLOAT_EQ(every_other.positions[1].x(), 4.f);
 }
 
+TEST(SpatialConversion, OrganisedCloudFollowsRowStep)
+{
+  // 2x2 cloud with 4 bytes of padding per row.
+  auto msg = xyzrgb_cloud(2, 4);
+  msg.height = 2;
+  msg.data.resize(static_cast<size_t>(msg.row_step) * 2, 0);
+  put_float(msg.data, msg.row_step, 10.f);
+  put_float(msg.data, msg.row_step + msg.point_step, 11.f);
+  const auto cloud = pointcloud_to_points(msg, 1);
+  ASSERT_EQ(cloud.positions.size(), 4u);
+  EXPECT_FLOAT_EQ(cloud.positions[2].x(), 10.f);
+  EXPECT_FLOAT_EQ(cloud.positions[3].x(), 11.f);
+}
+
+TEST(SpatialConversion, PointCloudReadsDoubleFields)
+{
+  // xyz as doubles at 0/8/16: read field by field, not as packed floats.
+  sensor_msgs::msg::PointCloud2 msg;
+  msg.height = 1;
+  msg.width = 3;
+  msg.fields = {field("x", 0, PointField::FLOAT64), field("y", 8, PointField::FLOAT64),
+    field("z", 16, PointField::FLOAT64)};
+  msg.point_step = 24;
+  msg.row_step = 24 * 3;
+  msg.data.assign(msg.row_step, 0);
+  for (size_t i = 0; i < 3; ++i) {
+    const double v[3] = {1.0 * i, 2.0 * i, 3.0 * i};
+    std::memcpy(msg.data.data() + i * 24, v, sizeof(v));
+  }
+  const auto cloud = pointcloud_to_points(msg, 1);
+  ASSERT_EQ(cloud.positions.size(), 3u);
+  EXPECT_FLOAT_EQ(cloud.positions[2].x(), 2.f);
+  EXPECT_FLOAT_EQ(cloud.positions[2].y(), 4.f);
+  EXPECT_FLOAT_EQ(cloud.positions[2].z(), 6.f);
+}
+
+TEST(SpatialConversion, PointCloudReadsScatteredFloatFields)
+{
+  // xyz as floats that are not consecutive (0, 8, 16): read field by field too.
+  sensor_msgs::msg::PointCloud2 msg;
+  msg.height = 1;
+  msg.width = 2;
+  msg.fields = {field("x", 0, PointField::FLOAT32), field("y", 8, PointField::FLOAT32),
+    field("z", 16, PointField::FLOAT32)};
+  msg.point_step = 20;
+  msg.row_step = 40;
+  msg.data.assign(40, 0);
+  put_float(msg.data, 20, 7.f);
+  put_float(msg.data, 28, 8.f);
+  put_float(msg.data, 36, 9.f);
+  const auto cloud = pointcloud_to_points(msg, 1);
+  ASSERT_EQ(cloud.positions.size(), 2u);
+  EXPECT_FLOAT_EQ(cloud.positions[1].x(), 7.f);
+  EXPECT_FLOAT_EQ(cloud.positions[1].y(), 8.f);
+  EXPECT_FLOAT_EQ(cloud.positions[1].z(), 9.f);
+}
+
+TEST(SpatialConversion, PointCloudMaxPointsRaisesStride)
+{
+  const auto msg = xyzrgb_cloud(10, 0);
+  // ceil(10 / 4) = 3: points 0, 3, 6, 9.
+  const auto capped = pointcloud_to_points(msg, 1, 4);
+  ASSERT_EQ(capped.positions.size(), 4u);
+  EXPECT_FLOAT_EQ(capped.positions[1].x(), 3.f);
+  // A larger explicit stride wins over the cap; a cloud within budget is untouched.
+  EXPECT_EQ(pointcloud_to_points(msg, 5, 4).positions.size(), 2u);
+  EXPECT_EQ(pointcloud_to_points(msg, 1, 10).positions.size(), 10u);
+}
+
 TEST(SpatialConversion, PointCloudIntensityGetsTurboColours)
 {
   sensor_msgs::msg::PointCloud2 msg;

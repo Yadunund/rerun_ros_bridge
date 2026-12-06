@@ -70,8 +70,10 @@ flowchart LR
 ### Data path
 
 1. **Subscribe.** Image, compressed image and joint state topics are typed subscriptions. Each
-   subscription gets its own callback group, so with a multi-threaded or events executor a
-   slow image conversion never delays joint states. Sensor topics use sensor-data QoS.
+   subscription gets its own callback group, and the standalone executable spins the
+   callback-group events executor with one thread per group (`RERUN_BRIDGE_THREADS` overrides
+   the count), so a slow image conversion never delays joint states. Sensor topics use
+   sensor-data QoS.
 2. **Convert.**
    - `sensor_msgs/Image`: the encoding decides colour or depth, channels and datatype. Rows are
      copied individually (so `step` padding is dropped), multi-byte data is byte-swapped when
@@ -80,9 +82,9 @@ flowchart LR
    - `sensor_msgs/CompressedImage`: JPEG and PNG bytes are passed through without decoding.
    - `sensor_msgs/JointState`: one scalar series per joint.
    - Spatial types (`spatial_topics`): point clouds, occupancy grids, paths and markers are
-     found in the graph by type, deserialized from a generic subscription and logged as Rerun
-     archetypes together with a `CoordinateFrame` naming their ROS frame, so the transform
-     tree places them. Marker poses are applied to the geometry before logging.
+     found in the graph by type, subscribed with a typed subscription once the type is known,
+     and logged as Rerun archetypes together with a `CoordinateFrame` naming their ROS frame,
+     so the transform tree places them. Marker poses are applied to the geometry before logging.
    - Any other type (`text_topics`): the node looks up the topic's type in the graph, loads its
      introspection typesupport at runtime, subscribes with a generic (serialized)
      subscription, and renders each message as YAML. Topics are retried every second until
@@ -99,7 +101,8 @@ flowchart LR
    - `GrpcServerSink` runs a gRPC server inside the node. Every connected viewer receives the
      chunks as Arrow IPC inside protobuf messages. The server keeps a bounded backlog
      (`server_memory_limit`, oldest dropped first), so a viewer that connects late still
-     sees recent history. Any origin may connect, so a web viewer served from another port works.
+     sees recent history, and with `playback_newest_first` it receives live data before that
+     history. Any origin may connect, so a web viewer served from another port works.
    - `FileSink` writes the same stream to `recording_<unix time>.rrd` in `recording_dir` when
      `save_rrd` is true.
 
@@ -187,7 +190,8 @@ Without one, Rerun arranges views automatically.
 | `application_id` | `ros` | Rerun application id |
 | `serve_grpc` | `true` | serve the live gRPC stream |
 | `grpc_bind`, `grpc_port` | `0.0.0.0`, `9876` | where the gRPC server listens |
-| `server_memory_limit` | `512MiB` | backlog kept for viewers that connect later |
+| `server_memory_limit` | `64MiB` | backlog kept for viewers that connect later |
+| `playback_newest_first` | `true` | send a newly connected viewer live data first, then the backlog newest to oldest |
 | `save_rrd`, `recording_dir` | `false`, `""` | also write an `.rrd` file into this directory |
 | `image_topics`, `image_entities` | `[]` | `sensor_msgs/Image` topics and their entity paths |
 | `compressed_image_topics`, `compressed_image_entities` | `[]` | `sensor_msgs/CompressedImage` topics and entity paths |
@@ -201,13 +205,45 @@ Without one, Rerun arranges views automatically.
 | `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |
 | `spatial_topics`, `spatial_entities` | `[]` | point cloud, occupancy grid, path and marker topics (type discovered at runtime) and their entity paths |
 | `pointcloud_rate_hz`, `pointcloud_stride` | `5.0`, `1` | maximum logging rate per cloud, and keep only every n-th point |
+| `pointcloud_max_points` | `100000` | raise the stride so no cloud logs more points than this; `0` disables |
 | `path_radius` | `0.05` | line radius for paths, in metres |
 | `tf_rate_hz`, `joint_states_rate_hz`, `grid_map_rate_hz` | `0` (unlimited) | maximum logging rate per TF child frame, for joint states, and per grid map |
+| `marker_rate_hz`, `text_rate_hz` | `0` (unlimited) | maximum rate at which a marker topic's batches are re-logged (every marker is still recorded), and per text topic (dropped before deserializing; `log` mode loses the dropped entries) |
 | `default_frame` | `""` | frame for messages with an empty `header.frame_id`, as RViz uses its fixed frame |
 | `camera_xyz` | `RDF` | what the `camera_info` frame's x, y, z axes point at, one letter each of U/D/R/L/F/B: `RDF` for ROS optical frames, `RUB` for USD-style camera frames |
 | `tf_frame_prefix` | `""` | prefix stripped from TF and header frame ids (e.g. `robot1/`) |
 
 See [`config/example.yaml`](config/example.yaml).
+
+## Performance and sizing
+
+Rerun sends every connected viewer everything the bridge logs, so the bridge's output is the
+floor for what each viewer must receive, decode and hold in memory. Size it for the weakest
+viewer, usually a browser tab over Wi-Fi.
+
+- **Bytes.** A raw `rgb8` frame at `image_max_width` 640 is ~0.9 MB, so `image_rate_hz` 5 is
+  ~4.6 MB/s per camera; three cameras saturate a Wi-Fi link by themselves. Publish compressed
+  images (`image_transport` `republish`) and list them under `compressed_image_topics`: they
+  pass through undecoded at roughly a twentieth of the size (`image_max_width` cannot apply to
+  them). A point costs 12 bytes, 16 with colour; `pointcloud_max_points` (default 100000) raises
+  the stride so no cloud exceeds ~1.6 MB per message, and `pointcloud_rate_hz` bounds the rate.
+- **Rows.** Every logged message is a row the viewer has to compact. TF logs one row per
+  transform per message and joint states one per joint, unlimited by default; on a robot with
+  many frames set `tf_rate_hz` and `joint_states_rate_hz` (30 is plenty for a viewer).
+  `marker_rate_hz` bounds how often a marker topic's batches are re-logged and `text_rate_hz`
+  bounds text topics (in `log` mode that drops entries).
+- **A stalled viewer stalls the bridge.** Rerun 0.37's gRPC server feeds all viewers through
+  one bounded queue and waits for the slowest of them. When a browser tab stops reading, that
+  wait backs up through the SDK into the bridge's log calls, and every subscription callback
+  blocks with them. Keep the output within what the viewer can consume, keep
+  `server_memory_limit` small (it is the backlog a newly connected viewer receives), and leave
+  `playback_newest_first` on so a new viewer shows live data before replaying history. The
+  native viewer (`viewer:=native`) handles far higher rates than the web viewer.
+- **Batching.** The SDK batches rows into chunks every 0.2 s or 2 MiB by default. On a busy
+  robot a larger `RERUN_FLUSH_TICK_SECS` (for example `0.5`) in the bridge's environment means
+  fewer, larger chunks for the viewer, at the cost of that much latency.
+- **Recording.** `save_rrd` writes the full stream to disk at the live rate; keep
+  `recording_dir` off RAM-backed filesystems.
 
 ## Tests
 

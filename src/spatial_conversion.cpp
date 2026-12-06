@@ -201,7 +201,8 @@ rerun::Position3D transform_point(
     r.z() + static_cast<float>(pose.position.z)};
 }
 
-PointCloudData pointcloud_to_points(const sensor_msgs::msg::PointCloud2 & msg, size_t stride)
+PointCloudData pointcloud_to_points(
+  const sensor_msgs::msg::PointCloud2 & msg, size_t stride, size_t max_points)
 {
   PointCloudData out;
   const auto fx = find_field(msg, "x");
@@ -215,9 +216,15 @@ PointCloudData pointcloud_to_points(const sensor_msgs::msg::PointCloud2 & msg, s
     frgb = find_field(msg, "rgba");
   }
   const auto fintensity = find_field(msg, "intensity");
-  stride = std::max<size_t>(1, stride);
-
+  // PCL lays x, y and z out as three consecutive floats; one copy reads all of them.
+  const bool packed_xyz = fx.datatype == PointField::FLOAT32 &&
+    fy.datatype == PointField::FLOAT32 && fz.datatype == PointField::FLOAT32 &&
+    fy.offset == fx.offset + 4 && fz.offset == fx.offset + 8;
   const size_t total = static_cast<size_t>(msg.width) * msg.height;
+  stride = std::max<size_t>(1, stride);
+  if (max_points > 0 && total > max_points) {
+    stride = std::max(stride, (total + max_points - 1) / max_points);
+  }
   out.positions.reserve(total / stride + 1);
   std::vector<float> intensities;
   if (frgb.found) {
@@ -227,20 +234,25 @@ PointCloudData pointcloud_to_points(const sensor_msgs::msg::PointCloud2 & msg, s
   }
 
   for (size_t i = 0; i < total; i += stride) {
-    const size_t row = i / msg.width;
-    const size_t col = i % msg.width;
-    const size_t base = row * msg.row_step + col * msg.point_step;
+    // An unorganised cloud is one row, so its row_step plays no part.
+    const size_t base = msg.height == 1 ? i * msg.point_step :
+      (i / msg.width) * msg.row_step + (i % msg.width) * msg.point_step;
     if (base + msg.point_step > msg.data.size()) {
       break;
     }
     const uint8_t * p = msg.data.data() + base;
-    const float x = read_scalar(p + fx.offset, fx.datatype);
-    const float y = read_scalar(p + fy.offset, fy.datatype);
-    const float z = read_scalar(p + fz.offset, fz.datatype);
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+    float xyz[3];
+    if (packed_xyz) {
+      std::memcpy(xyz, p + fx.offset, sizeof(xyz));
+    } else {
+      xyz[0] = read_scalar(p + fx.offset, fx.datatype);
+      xyz[1] = read_scalar(p + fy.offset, fy.datatype);
+      xyz[2] = read_scalar(p + fz.offset, fz.datatype);
+    }
+    if (!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2])) {
       continue;
     }
-    out.positions.emplace_back(x, y, z);
+    out.positions.emplace_back(xyz[0], xyz[1], xyz[2]);
     if (frgb.found) {
       // PCL packs colour as a little-endian 0x00RRGGBB (or AARRGGBB) word, so
       // the bytes in memory are B, G, R, A.
@@ -328,19 +340,23 @@ MarkerBatch::MarkerBatch(std::string root)
 {
 }
 
-std::string MarkerBatch::group_of(int32_t type)
+const std::string & MarkerBatch::group_of(int32_t type)
 {
+  // Returned by reference: log_group asks for every stored marker's group on each flush.
+  static const std::string cubes = "cubes", spheres = "spheres", cylinders = "cylinders",
+    arrows = "arrows", lines = "lines", points = "points", labels = "labels",
+    triangles = "triangles", meshes = "meshes", none;
   switch (type) {
-    case Marker::CUBE: case Marker::CUBE_LIST: return "cubes";
-    case Marker::SPHERE: case Marker::SPHERE_LIST: return "spheres";
-    case Marker::CYLINDER: return "cylinders";
-    case Marker::ARROW: return "arrows";
-    case Marker::LINE_STRIP: case Marker::LINE_LIST: return "lines";
-    case Marker::POINTS: return "points";
-    case Marker::TEXT_VIEW_FACING: return "labels";
-    case Marker::TRIANGLE_LIST: return "triangles";
-    case Marker::MESH_RESOURCE: return "meshes";
-    default: return "";
+    case Marker::CUBE: case Marker::CUBE_LIST: return cubes;
+    case Marker::SPHERE: case Marker::SPHERE_LIST: return spheres;
+    case Marker::CYLINDER: return cylinders;
+    case Marker::ARROW: return arrows;
+    case Marker::LINE_STRIP: case Marker::LINE_LIST: return lines;
+    case Marker::POINTS: return points;
+    case Marker::TEXT_VIEW_FACING: return labels;
+    case Marker::TRIANGLE_LIST: return triangles;
+    case Marker::MESH_RESOURCE: return meshes;
+    default: return none;
   }
 }
 

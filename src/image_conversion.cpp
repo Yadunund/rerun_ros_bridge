@@ -47,6 +47,14 @@ uint32_t downscale_stride(uint32_t width, uint32_t max_width)
   return 1;
 }
 
+bool needs_repack(
+  uint32_t width, uint32_t step, const EncodingInfo & info, bool is_bigendian, uint32_t max_width)
+{
+  const size_t pixel_size = static_cast<size_t>(info.channels) * info.bytes_per_channel;
+  return downscale_stride(width, max_width) > 1 || step != width * pixel_size ||
+         (is_bigendian && info.bytes_per_channel > 1);
+}
+
 PackedImage pack_image(
   const uint8_t * data, size_t data_size, uint32_t width, uint32_t height, uint32_t step,
   const EncodingInfo & info, bool is_bigendian, uint32_t max_width)

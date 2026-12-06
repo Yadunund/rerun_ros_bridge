@@ -8,6 +8,7 @@
 #include "rerun_ros_bridge/image_conversion.hpp"
 
 using rerun_ros_bridge::lookup_encoding;
+using rerun_ros_bridge::needs_repack;
 using rerun_ros_bridge::pack_image;
 
 TEST(ImageConversion, UnknownEncodingIsRejected)
@@ -44,6 +45,19 @@ TEST(ImageConversion, DownscaleByStride)
   ASSERT_EQ(out.width, 2u);
   ASSERT_EQ(out.height, 1u);
   EXPECT_EQ(out.bytes, (std::vector<uint8_t>{1, 3}));
+}
+
+TEST(ImageConversion, TightlyPackedFramesNeedNoRepack)
+{
+  const auto rgb = *lookup_encoding("rgb8");
+  EXPECT_FALSE(needs_repack(640, 640 * 3, rgb, false, 640));
+  EXPECT_TRUE(needs_repack(640, 640 * 3 + 64, rgb, false, 640));  // padded rows
+  EXPECT_TRUE(needs_repack(1280, 1280 * 3, rgb, false, 640));  // downscaled
+  EXPECT_FALSE(needs_repack(1280, 1280 * 3, rgb, false, 0));  // no width limit
+  EXPECT_FALSE(needs_repack(640, 640 * 3, rgb, true, 0));  // endianness is moot for bytes
+  const auto depth = *lookup_encoding("16UC1");
+  EXPECT_TRUE(needs_repack(640, 640 * 2, depth, true, 0));  // big-endian samples
+  EXPECT_FALSE(needs_repack(640, 640 * 2, depth, false, 0));
 }
 
 TEST(ImageConversion, MalformedStepIsRejected)

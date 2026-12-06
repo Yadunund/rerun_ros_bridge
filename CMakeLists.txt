@@ -41,10 +41,12 @@ target_link_libraries(rerun_bridge_component PUBLIC
   rmw::rmw
   rerun_sdk
 )
-rclcpp_components_register_node(rerun_bridge_component
-  PLUGIN "rerun_ros_bridge::RerunBridge"
-  EXECUTABLE rerun_bridge
-)
+rclcpp_components_register_nodes(rerun_bridge_component "rerun_ros_bridge::RerunBridge")
+
+# The standalone executable spins the callback-group events executor with one
+# thread per callback group (src/main.cpp).
+add_executable(rerun_bridge src/main.cpp)
+target_link_libraries(rerun_bridge PRIVATE rerun_bridge_component)
 
 # ROS message packages export their Python bindings as link dependencies. Those
 # libraries reference Python symbols that only resolve inside a Python process: on
@@ -63,6 +65,7 @@ install(TARGETS rerun_bridge_component
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
 )
+install(TARGETS rerun_bridge DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
