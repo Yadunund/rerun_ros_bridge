@@ -21,7 +21,6 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
-#include <regex>
 #include <set>
 #include <string>
 #include <tuple>
@@ -50,6 +49,7 @@
 #include "rerun_ros_bridge/message_to_yaml.hpp"
 #include "rerun_ros_bridge/rerun_bridge.hpp"
 #include "rerun_ros_bridge/spatial_conversion.hpp"
+#include "rerun_ros_bridge/urdf_frames.hpp"
 
 namespace rerun_ros_bridge
 {
@@ -455,13 +455,11 @@ private:
 
   void on_robot_description(const std_msgs::msg::String & msg)
   {
-    // The importer defines the URDF's fixed joints itself, so static transforms for
-    // those links are skipped from now on (a frame may have only one static parent).
-    std::set<std::string> links;
-    static const std::regex link_tag(R"re(<link\s+name\s*=\s*"([^"]+)")re");
-    for (std::sregex_iterator it(msg.data.begin(), msg.data.end(), link_tag), end; it != end; ++it) {
-      links.insert((*it)[1].str());
-    }
+    // The importer defines the URDF's fixed joints itself, so static transforms for the
+    // links they place are skipped from now on (a frame may have only one static parent).
+    // A link on any other joint, such as a floating one a calibration publishes, still
+    // takes its transform from /tf_static.
+    std::set<std::string> links = fixed_joint_children(msg.data);
     // The importer picks the format from the file name and resolves package:// meshes
     // through the ROS environment.
     const auto err = rec_.try_log_file_from_contents(
@@ -471,7 +469,7 @@ private:
       RCLCPP_ERROR(get_logger(), "Could not log the robot description: %s", err.description.c_str());
       return;
     }
-    RCLCPP_INFO(get_logger(), "Logged the robot description at %s (%zu links)",
+    RCLCPP_INFO(get_logger(), "Logged the robot description at %s (%zu links on fixed joints)",
       robot_entity_.c_str(), links.size());
 
     std::vector<geometry_msgs::msg::TransformStamped> pending;

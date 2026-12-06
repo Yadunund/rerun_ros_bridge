@@ -74,6 +74,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_image_conversion test/test_image_conversion.cpp src/image_conversion.cpp)
   target_include_directories(test_image_conversion PRIVATE include)
   target_link_libraries(test_image_conversion rerun_sdk)
+  ament_add_gtest(test_urdf_frames test/test_urdf_frames.cpp)
+  target_include_directories(test_urdf_frames PRIVATE include)
   ament_add_gtest(test_spatial_conversion test/test_spatial_conversion.cpp src/spatial_conversion.cpp)
   target_include_directories(test_spatial_conversion PRIVATE include)
   target_link_libraries(test_spatial_conversion rerun_sdk
