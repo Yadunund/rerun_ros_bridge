@@ -8,7 +8,10 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
+find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(tf2_msgs REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 find_package(rmw REQUIRED)
 find_package(rerun_sdk REQUIRED)
@@ -25,7 +28,10 @@ target_include_directories(rerun_bridge_component PUBLIC
 target_link_libraries(rerun_bridge_component PUBLIC
   rclcpp::rclcpp
   rclcpp_components::component
+  ${geometry_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
+  ${tf2_msgs_TARGETS}
   rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp
   rmw::rmw
   rerun_sdk
@@ -51,7 +57,7 @@ install(TARGETS rerun_bridge_component
   RUNTIME DESTINATION bin
 )
 install(DIRECTORY include/ DESTINATION include)
-install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

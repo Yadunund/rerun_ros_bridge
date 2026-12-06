@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<!-- Runs the bridge as a standalone node and starts a viewer for it.
+
+     To share a process with your camera drivers (and skip serialising images),
+     load rerun_ros_bridge::RerunBridge into your container instead, and include
+     viewer.launch.xml for the viewer. -->
+<launch>
+  <arg name="params_file" default="$(find-pkg-share rerun_ros_bridge)/config/example.yaml" description="Bridge parameters." />
+  <arg name="blueprint_file" default="" description="A saved Rerun blueprint (.rbl) to use as the viewer layout." />
+  <arg name="grpc_port" default="9876" />
+  <arg name="viewer" default="web" description="web, native or none." />
+  <arg name="web_viewer_port" default="9090" />
+  <arg name="use_sim_time" default="false" />
+
+  <node pkg="rerun_ros_bridge" exec="rerun_bridge" name="rerun_bridge" output="screen">
+    <param from="$(var params_file)" />
+    <param name="blueprint_file" value="$(var blueprint_file)" />
+    <param name="grpc_port" value="$(var grpc_port)" />
+    <param name="use_sim_time" value="$(var use_sim_time)" />
+  </node>
+
+  <include file="$(find-pkg-share rerun_ros_bridge)/launch/viewer.launch.xml">
+    <arg name="viewer" value="$(var viewer)" />
+    <arg name="grpc_url" value="rerun+http://127.0.0.1:$(var grpc_port)/proxy" />
+    <arg name="web_viewer_port" value="$(var web_viewer_port)" />
+  </include>
+</launch>

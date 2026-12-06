@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- Starts a Rerun viewer connected to a running bridge.
+
+     Include this when the bridge is already loaded into your own container;
+     rerun_bridge.launch.xml includes it for the standalone node.
+     Needs the `rerun` CLI (pip or conda package rerun-sdk, matching the SDK version). -->
+<launch>
+  <arg name="viewer" default="web" description="web: serve the web viewer; native: open the desktop viewer; none: start nothing." />
+  <arg name="grpc_url" default="rerun+http://127.0.0.1:9876/proxy" description="The bridge's gRPC stream." />
+  <arg name="web_viewer_port" default="9090" description="Port for the web viewer (viewer:=web)." />
+
+  <executable cmd="rerun --serve-web $(var grpc_url) --web-viewer-port $(var web_viewer_port)"
+              name="rerun_web_viewer" output="screen" if="$(equals $(var viewer) web)" />
+  <executable cmd="rerun --connect $(var grpc_url)"
+              name="rerun_viewer" output="screen" if="$(equals $(var viewer) native)" />
+</launch>

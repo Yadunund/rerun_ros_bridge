@@ -13,6 +13,8 @@
 // their type is discovered at runtime and rendered through introspection.
 
 #include <chrono>
+#include <regex>
+#include <set>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -28,6 +30,9 @@
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
 
 #include "rerun_ros_bridge/image_conversion.hpp"
 #include "rerun_ros_bridge/message_to_yaml.hpp"
@@ -54,6 +59,14 @@ public:
     image_max_width_ = static_cast<uint32_t>(declare_parameter<int>("image_max_width", 640));
 
     setup_sinks(serve, bind_ip, port, memory_limit, save, recording_dir);
+    // ROS frames are right-handed with z up (REP 103).
+    rec_.log_static("/", rerun::ViewCoordinates::RIGHT_HAND_Z_UP);
+
+    // A saved Rerun blueprint (.rbl) to send as the viewer layout.
+    const auto blueprint_file = declare_parameter<std::string>("blueprint_file", "");
+    if (!blueprint_file.empty()) {
+      send_blueprint(blueprint_file);
+    }
 
     // Each subscription gets its own callback group so a slow image conversion
     // never delays joint states when the container runs a multi-threaded
@@ -77,6 +90,28 @@ public:
     if (!text_topics_.empty()) {
       // Types are only known once someone publishes, so keep looking until every topic is found.
       discover_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {discover_text_topics();});
+    }
+
+    // The robot model: the URDF goes to Rerun's importer, which names a transform frame
+    // after each link, and TF moves those frames.
+    const auto description_topic = declare_parameter<std::string>("robot_description_topic", "");
+    robot_entity_ = declare_parameter<std::string>("robot_entity", "robot");
+    expect_description_ = !description_topic.empty();
+    if (!description_topic.empty()) {
+      description_sub_ = create_subscription<std_msgs::msg::String>(
+        description_topic, rclcpp::QoS(1).reliable().transient_local(),
+        [this](std_msgs::msg::String::ConstSharedPtr msg) {on_robot_description(*msg);});
+    }
+    if (declare_parameter<bool>("log_tf", false)) {
+      auto group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+      rclcpp::SubscriptionOptions opts;
+      opts.callback_group = group;
+      tf_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
+        "/tf", rclcpp::QoS(100),
+        [this](tf2_msgs::msg::TFMessage::ConstSharedPtr msg) {on_tf(*msg, false);}, opts);
+      tf_static_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
+        "/tf_static", rclcpp::QoS(100).reliable().transient_local(),
+        [this](tf2_msgs::msg::TFMessage::ConstSharedPtr msg) {on_tf(*msg, true);}, opts);
     }
 
     const auto joint_topic = declare_parameter<std::string>("joint_states_topic", "");
@@ -237,6 +272,98 @@ private:
     }
   }
 
+  void send_blueprint(const std::string & path)
+  {
+    const auto err = rec_.try_log_file_from_path(path);
+    if (err.is_err()) {
+      RCLCPP_ERROR(get_logger(), "Could not load blueprint %s: %s", path.c_str(), err.description.c_str());
+    } else {
+      RCLCPP_INFO(get_logger(), "Sent blueprint %s", path.c_str());
+    }
+  }
+
+  void on_robot_description(const std_msgs::msg::String & msg)
+  {
+    // The importer defines the URDF's fixed joints itself, so static transforms for
+    // those links are skipped from now on (a frame may have only one static parent).
+    std::set<std::string> links;
+    static const std::regex link_tag(R"re(<link\s+name\s*=\s*"([^"]+)")re");
+    for (std::sregex_iterator it(msg.data.begin(), msg.data.end(), link_tag), end; it != end; ++it) {
+      links.insert((*it)[1].str());
+    }
+    // The importer picks the format from the file name and resolves package:// meshes
+    // through the ROS environment.
+    const auto err = rec_.try_log_file_from_contents(
+      "robot.urdf", reinterpret_cast<const std::byte *>(msg.data.data()), msg.data.size(),
+      robot_entity_, true);
+    if (err.is_err()) {
+      RCLCPP_ERROR(get_logger(), "Could not log the robot description: %s", err.description.c_str());
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "Logged the robot description at %s (%zu links)",
+      robot_entity_.c_str(), links.size());
+
+    std::vector<geometry_msgs::msg::TransformStamped> pending;
+    {
+      std::lock_guard<std::mutex> lock(tf_mutex_);
+      urdf_links_ = std::move(links);
+      have_description_ = true;
+      pending.swap(pending_static_);
+    }
+    for (const auto & t : pending) {
+      if (!urdf_links_.count(t.child_frame_id)) {
+        log_transform(t, true);
+      }
+    }
+  }
+
+  // One entity per child frame, so static transforms (which replace earlier static data on
+  // the same entity) never overwrite each other.
+  void on_tf(const tf2_msgs::msg::TFMessage & msg, bool is_static)
+  {
+    if (!is_static) {
+      set_time();
+      for (const auto & t : msg.transforms) {
+        log_transform(t, false);
+      }
+      return;
+    }
+    for (const auto & t : msg.transforms) {
+      {
+        // Until the robot description arrives it is unknown which static transforms
+        // the importer will define, so hold them.
+        std::lock_guard<std::mutex> lock(tf_mutex_);
+        if (expect_description_ && !have_description_) {
+          pending_static_.push_back(t);
+          continue;
+        }
+        if (urdf_links_.count(t.child_frame_id)) {
+          continue;
+        }
+      }
+      log_transform(t, true);
+    }
+  }
+
+  void log_transform(const geometry_msgs::msg::TransformStamped & t, bool is_static)
+  {
+    const auto & p = t.transform.translation;
+    const auto & q = t.transform.rotation;
+    auto transform = rerun::Transform3D::from_translation_rotation(
+      {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)},
+      rerun::Quaternion::from_xyzw(
+        static_cast<float>(q.x), static_cast<float>(q.y), static_cast<float>(q.z),
+        static_cast<float>(q.w)))
+      .with_parent_frame(t.header.frame_id)
+      .with_child_frame(t.child_frame_id);
+    const std::string entity = "tf/" + t.child_frame_id;
+    if (is_static) {
+      rec_.log_static(entity, transform);
+    } else {
+      rec_.log(entity, transform);
+    }
+  }
+
   void discover_text_topics()
   {
     const auto graph = get_topic_names_and_types();
@@ -294,6 +421,13 @@ private:
   std::chrono::duration<double> image_period_{0.2};
   uint32_t image_max_width_{640};
   std::string joint_entity_;
+  std::string robot_entity_;
+
+  std::mutex tf_mutex_;
+  bool expect_description_{false};
+  bool have_description_{false};
+  std::set<std::string> urdf_links_;
+  std::vector<geometry_msgs::msg::TransformStamped> pending_static_;
 
   std::mutex rate_mutex_;
   std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_logged_;
@@ -301,6 +435,9 @@ private:
   std::vector<rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr> image_subs_;
   std::vector<rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr> compressed_subs_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr description_sub_;
+  rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_sub_;
+  rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_sub_;
 };
 
 }  // namespace rerun_ros_bridge

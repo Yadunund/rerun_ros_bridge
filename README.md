@@ -34,7 +34,8 @@ This bridge keeps the idea (convert in C++, log with the SDK) and changes how it
 | Unknown message types | not logged | logged as text via runtime introspection |
 | Images | converted per message | rate-limited per topic, optionally downscaled; row padding and big-endian handled |
 | Time | header stamps, on a `timestamp` timeline | one `ros_time` timeline from the node clock; follows `/clock` with `use_sim_time` |
-| TF, point clouds, odometry, IMU | supported | not yet |
+| TF and robot model | TF only | URDF via Rerun's importer, moved by TF |
+| Point clouds, odometry, IMU | supported | not yet |
 | Rerun SDK | 0.23, fetched at build time | 0.37 from the environment (`GrpcServerSink`, `FileSink`) |
 | Other dependencies | OpenCV, yaml-cpp | none beyond ROS 2 and the Rerun SDK |
 | ROS 2 | Humble | Lyrical |
@@ -110,6 +111,8 @@ applies padding removal and downscaling).
 | `sensor_msgs/Image` | `Image` / `DepthImage` | rgb8, bgr8, rgba8, bgra8, mono8, mono16, 16UC1 (mm), 32FC1 (m) |
 | `sensor_msgs/CompressedImage` | `EncodedImage` | JPEG/PNG passed through |
 | `sensor_msgs/JointState` | `Scalars` per joint | |
+| `std_msgs/String` robot description (`robot_description_topic`) | URDF via Rerun's importer | meshes resolved through the ROS environment; logged once, static |
+| `tf2_msgs/TFMessage` on `/tf`, `/tf_static` (`log_tf`) | `Transform3D` with `parent_frame` / `child_frame` | moves the imported robot; static transforms the URDF already defines are skipped |
 | any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime |
 
 ## Quick start
@@ -144,14 +147,26 @@ Load it into an existing container next to your camera:
 </load_composable_node>
 ```
 
-Or run it standalone: `ros2 run rerun_ros_bridge rerun_bridge --ros-args --params-file config/example.yaml`.
+Include the viewer next to it:
 
-Then view:
+```xml
+<include file="$(find-pkg-share rerun_ros_bridge)/launch/viewer.launch.xml">
+  <arg name="viewer" value="web" />  <!-- web (http://<host>:9090), native, or none -->
+</include>
+```
+
+Or run the bridge standalone with a viewer:
 
 ```bash
-rerun --serve-web rerun+http://<host>:9876/proxy --web-viewer-port 9090   # browser at http://<host>:9090
-rerun --connect rerun+http://<host>:9876/proxy                            # native viewer
+ros2 launch rerun_ros_bridge rerun_bridge.launch.xml params_file:=my_params.yaml blueprint_file:=my_layout.rbl viewer:=native
 ```
+
+### Layout
+
+The viewer layout comes from a Rerun blueprint file (`blueprint_file`), sent to every viewer that
+connects. Create one with Rerun's Python blueprint API (`rerun.blueprint.Blueprint(...).save(application_id, path)`)
+or save it from the viewer. The file's application id must match the bridge's `application_id`.
+Without one, Rerun arranges views automatically.
 
 ## Parameters
 
@@ -167,6 +182,9 @@ rerun --connect rerun+http://<host>:9876/proxy                            # nati
 | `image_rate_hz` | `5.0` | maximum logging rate per image topic |
 | `image_max_width` | `640` | downscale wider frames; `0` disables |
 | `joint_states_topic`, `joint_states_entity` | `""`, `joints` | joint state topic and entity prefix |
+| `robot_description_topic`, `robot_entity` | `""`, `robot` | robot description topic (latched) and where the model is logged |
+| `log_tf` | `false` | log `/tf` and `/tf_static` as named transform frames |
+| `blueprint_file` | `""` | a `.rbl` blueprint to send as the viewer layout |
 | `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |
 
 See [`config/example.yaml`](config/example.yaml).
