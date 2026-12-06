@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -106,6 +107,11 @@ public:
     // topics drop messages beyond this rate before deserializing them.
     marker_period_ = period_from_hz(declare_parameter<double>("marker_rate_hz", 0.0));
     text_period_ = period_from_hz(declare_parameter<double>("text_rate_hz", 0.0));
+    // The gRPC server keeps a bounded backlog for viewers that connect later, so what is
+    // logged once (a latched map, an unchanged camera pinhole) eventually drops out of it.
+    // Such state is logged again after this many quiet seconds; 0 disables.
+    relog_period_ = std::chrono::duration<double>(
+      std::max(0.0, declare_parameter<double>("relog_period", 10.0)));
     // Dropped from every TF and header frame id, so frames published with a
     // robot_state_publisher frame_prefix match the URDF's link names.
     tf_frame_prefix_ = declare_parameter<std::string>("tf_frame_prefix", "");
@@ -294,14 +300,18 @@ private:
       return;
     }
     {
-      // Intrinsics are constant in practice; log them again only when they change.
+      // Intrinsics are constant in practice; log them again only when they change, or
+      // after relog_period so they stay in the server's backlog.
       const auto key = std::make_tuple(fx, fy, cx, cy, width, height, camera_frame);
+      const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> lock(pinhole_mutex_);
       auto it = pinholes_.find(entity);
-      if (it != pinholes_.end() && it->second == key) {
+      if (it != pinholes_.end() && it->second.first == key &&
+        (relog_period_.count() <= 0.0 || now - it->second.second < relog_period_))
+      {
         return;
       }
-      pinholes_[entity] = key;
+      pinholes_[entity] = {key, now};
     }
     set_time();
     // Column-major K.
@@ -668,18 +678,67 @@ private:
     RCLCPP_INFO(get_logger(), "Logging %s (%s) as text at %s", topic.c_str(), type.c_str(), entity.c_str());
   }
 
+  // A timer in `group`, kept for the node's lifetime. The node holds callback groups
+  // weakly and a timer does not own its group, so the group is kept alive here too.
+  template<typename Callback>
+  void add_timer(
+    std::chrono::duration<double> period, Callback callback, rclcpp::CallbackGroup::SharedPtr group)
+  {
+    std::lock_guard<std::mutex> lock(timers_mutex_);
+    timers_.push_back(create_wall_timer(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(period), std::move(callback), group));
+    timer_groups_.push_back(std::move(group));
+  }
+
+  // `handler` as a callback taking the message by pointer. For a latched topic (QoS
+  // transient local) it also remembers the newest message and logs it again once the topic
+  // has been quiet for relog_period, so a map published once stays in the server's backlog.
+  // The timer shares `group` with the subscription, which is mutually exclusive, so the
+  // two never run at once.
+  template<typename MessageT, typename Handler>
+  std::function<void(std::shared_ptr<const MessageT>)> relogging(
+    const rclcpp::QoS & qos, Handler handler, const rclcpp::CallbackGroup::SharedPtr & group)
+  {
+    if (qos.durability() != rclcpp::DurabilityPolicy::TransientLocal ||
+      relog_period_.count() <= 0.0)
+    {
+      return [handler](std::shared_ptr<const MessageT> msg) {handler(*msg);};
+    }
+    struct Latest
+    {
+      std::shared_ptr<const MessageT> msg;
+      std::chrono::steady_clock::time_point logged;
+    };
+    auto latest = std::make_shared<Latest>();
+    const auto period = relog_period_;
+    add_timer(period, [latest, handler, period]() {
+        const auto now = std::chrono::steady_clock::now();
+        if (latest->msg && now - latest->logged >= period) {
+          latest->logged = now;
+          handler(*latest->msg);
+        }
+      }, group);
+    return [latest, handler](std::shared_ptr<const MessageT> msg) {
+             latest->msg = msg;
+             latest->logged = std::chrono::steady_clock::now();
+             handler(*msg);
+           };
+  }
+
   // A typed subscription in `group`, created once the topic's type is known: rmw
   // deserializes straight into the message (no serialized copy in between), and a
   // publisher in the same process hands frames over by pointer.
   template<typename MessageT, typename Handler>
   rclcpp::SubscriptionBase::SharedPtr subscribe_typed(
-    const std::string & topic, rclcpp::CallbackGroup::SharedPtr group, Handler handler)
+    const std::string & topic, const rclcpp::QoS & qos, rclcpp::CallbackGroup::SharedPtr group,
+    Handler handler)
   {
+    auto callback = relogging<MessageT>(qos, std::move(handler), group);
     rclcpp::SubscriptionOptions opts;
     opts.callback_group = std::move(group);
     return create_subscription<MessageT>(
-      topic, qos_matching_publishers(topic),
-      [handler](typename MessageT::ConstSharedPtr msg) {handler(*msg);}, opts);
+      topic, qos,
+      [callback](typename MessageT::ConstSharedPtr msg) {callback(msg);}, opts);
   }
 
   // A typed subscription logged at most once per `period` per entity.
@@ -698,14 +757,15 @@ private:
     const std::string & topic, rclcpp::QoS qos, const std::string & entity,
     std::chrono::duration<double> period, rclcpp::CallbackGroup::SharedPtr group, Handler handler)
   {
+    auto callback = relogging<MessageT>(qos, std::move(handler), group);
     rclcpp::SubscriptionOptions opts;
     if (period.count() <= 0.0 || get_node_options().use_intra_process_comms()) {
       opts.callback_group = std::move(group);
       return create_subscription<MessageT>(
         topic, qos,
-        [this, entity, period, handler](typename MessageT::ConstSharedPtr msg) {
+        [this, entity, period, callback](typename MessageT::ConstSharedPtr msg) {
           if (due(entity, period)) {
-            handler(*msg);
+            callback(msg);
           }
         }, opts);
     }
@@ -714,20 +774,15 @@ private:
     auto sub = create_subscription<MessageT>(
       topic, qos.keep_last(1), [](typename MessageT::ConstSharedPtr) {}, opts);
     // Reused across takes, so deserialization fills buffers that already have capacity.
-    // The timer's group is mutually exclusive, so takes never overlap.
+    // The timer's group is mutually exclusive, so takes never overlap, and a latched
+    // topic's relog timer never runs during a take.
     auto msg = std::make_shared<MessageT>();
-    std::lock_guard<std::mutex> lock(poll_mutex_);
-    poll_timers_.push_back(create_wall_timer(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(period),
-      [sub, msg, handler]() {
+    add_timer(period, [sub, msg, callback]() {
         rclcpp::MessageInfo info;
         if (sub->take(*msg, info)) {
-          handler(*msg);
+          callback(msg);
         }
-      }, group));
-    // The node holds callback groups weakly and a timer does not own its group, so the
-    // group is kept alive here.
-    poll_groups_.push_back(std::move(group));
+      }, std::move(group));
     return sub;
   }
 
@@ -736,9 +791,10 @@ private:
     rclcpp::CallbackGroup::SharedPtr group)
   {
     rclcpp::SubscriptionBase::SharedPtr sub;
+    const rclcpp::QoS qos = qos_matching_publishers(topic);
     if (type == "sensor_msgs/msg/PointCloud2") {
       sub = subscribe_rate_limited<sensor_msgs::msg::PointCloud2>(
-        topic, qos_matching_publishers(topic), entity, pointcloud_period_, group,
+        topic, qos, entity, pointcloud_period_, group,
         [this, entity, topic](const sensor_msgs::msg::PointCloud2 & msg) {
           on_pointcloud(topic, entity, msg);
         });
@@ -746,7 +802,7 @@ private:
       const auto colormap = is_costmap_topic(topic, grid_map_costmap_topics_) ?
         rerun::components::Colormap::Costmap : rerun::components::Colormap::RvizMap;
       sub = subscribe_typed<nav_msgs::msg::OccupancyGrid>(
-        topic, group, [this, entity, topic, colormap](const nav_msgs::msg::OccupancyGrid & msg) {
+        topic, qos, group, [this, entity, topic, colormap](const nav_msgs::msg::OccupancyGrid & msg) {
           if (!due(entity, grid_map_period_)) {
             return;
           }
@@ -760,7 +816,7 @@ private:
         });
     } else if (type == "nav_msgs/msg/Path") {
       sub = subscribe_typed<nav_msgs::msg::Path>(
-        topic, group, [this, entity, topic](const nav_msgs::msg::Path & msg) {
+        topic, qos, group, [this, entity, topic](const nav_msgs::msg::Path & msg) {
           set_time();
           if (msg.poses.empty()) {
             // Planners publish an empty path to retract the previous one.
@@ -776,7 +832,7 @@ private:
         });
     } else if (type == "sensor_msgs/msg/LaserScan") {
       sub = subscribe_rate_limited<sensor_msgs::msg::LaserScan>(
-        topic, qos_matching_publishers(topic), entity, laserscan_period_, group,
+        topic, qos, entity, laserscan_period_, group,
         [this, entity, topic](const sensor_msgs::msg::LaserScan & msg) {
           on_laserscan(topic, entity, msg);
         });
@@ -784,17 +840,17 @@ private:
       // One trail per topic; its callback group is mutually exclusive, so no lock.
       auto trail = std::make_shared<PositionTrail>(odometry_trail_length_);
       sub = subscribe_typed<nav_msgs::msg::Odometry>(
-        topic, group, [this, trail, entity, topic](const nav_msgs::msg::Odometry & msg) {
+        topic, qos, group, [this, trail, entity, topic](const nav_msgs::msg::Odometry & msg) {
           on_odometry(topic, entity, msg, *trail);
         });
     } else if (type == "geometry_msgs/msg/PoseStamped") {
       sub = subscribe_typed<geometry_msgs::msg::PoseStamped>(
-        topic, group, [this, entity, topic](const geometry_msgs::msg::PoseStamped & msg) {
+        topic, qos, group, [this, entity, topic](const geometry_msgs::msg::PoseStamped & msg) {
           on_pose(topic, entity, msg.header, msg.pose, nullptr);
         });
     } else if (type == "geometry_msgs/msg/PoseWithCovarianceStamped") {
       sub = subscribe_typed<geometry_msgs::msg::PoseWithCovarianceStamped>(
-        topic, group,
+        topic, qos, group,
         [this, entity, topic](const geometry_msgs::msg::PoseWithCovarianceStamped & msg) {
           on_pose(topic, entity, msg.header, msg.pose.pose, &msg.pose);
         });
@@ -802,14 +858,14 @@ private:
       // One batch per topic; its callback group is mutually exclusive, so no lock.
       auto batch = std::make_shared<MarkerBatch>(entity);
       sub = subscribe_typed<visualization_msgs::msg::Marker>(
-        topic, group, [this, batch, entity, topic](const visualization_msgs::msg::Marker & msg) {
+        topic, qos, group, [this, batch, entity, topic](const visualization_msgs::msg::Marker & msg) {
           warn_once(topic, batch->apply(msg, frame(msg.header.frame_id)));
           flush_markers(entity, *batch);
         });
     } else if (type == "visualization_msgs/msg/MarkerArray") {
       auto batch = std::make_shared<MarkerBatch>(entity);
       sub = subscribe_typed<visualization_msgs::msg::MarkerArray>(
-        topic, group,
+        topic, qos, group,
         [this, batch, entity, topic](const visualization_msgs::msg::MarkerArray & msg) {
           for (const auto & marker : msg.markers) {
             warn_once(topic, batch->apply(marker, frame(marker.header.frame_id)));
@@ -976,6 +1032,7 @@ private:
   std::chrono::duration<double> grid_map_period_{0.0};
   std::chrono::duration<double> marker_period_{0.0};
   std::chrono::duration<double> text_period_{0.0};
+  std::chrono::duration<double> relog_period_{10.0};
   uint32_t image_max_width_{640};
   size_t pointcloud_stride_{1};
   size_t pointcloud_max_points_{100000};
@@ -1004,14 +1061,15 @@ private:
   std::set<std::string> warned_;
 
   std::mutex pinhole_mutex_;
-  std::unordered_map<std::string, std::tuple<float, float, float, float, float, float, std::string>>
-  pinholes_;
+  std::unordered_map<std::string,
+    std::pair<std::tuple<float, float, float, float, float, float, std::string>,
+    std::chrono::steady_clock::time_point>> pinholes_;
 
   std::vector<rclcpp::SubscriptionBase::SharedPtr> image_subs_;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> compressed_subs_;
-  std::mutex poll_mutex_;
-  std::vector<rclcpp::TimerBase::SharedPtr> poll_timers_;
-  std::vector<rclcpp::CallbackGroup::SharedPtr> poll_groups_;
+  std::mutex timers_mutex_;
+  std::vector<rclcpp::TimerBase::SharedPtr> timers_;
+  std::vector<rclcpp::CallbackGroup::SharedPtr> timer_groups_;
   std::vector<rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr> camera_info_subs_;
   std::set<std::string> raw_image_entities_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;

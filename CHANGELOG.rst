@@ -10,4 +10,5 @@ Forthcoming
 * Pick the ``OccupancyGrid`` colormap per topic: Rerun's costmap colormap for topics named ``*costmap*`` or listed in ``grid_map_costmap_topics``.
 * Log single-channel 16-bit and float PNGs in ``sensor_msgs/CompressedImage`` (including ``compressedDepth``) as depth images.
 * Take rate-limited images, compressed images, point clouds and laser scans on a timer, so messages beyond the rate are never deserialized.
+* Log a latched topic's last message, and an unchanged camera pinhole, again after ``relog_period`` seconds without an update, so viewers that connect later still receive them.
 * Add a demo (``pixi run demo``): a simulated warehouse robot that publishes every supported type, with a blueprint layout.

@@ -6,6 +6,7 @@
     grpc_port: 9876
     server_memory_limit: 64MiB  # backlog a newly connected viewer receives
     playback_newest_first: true # live data before that backlog
+    relog_period: 10.0          # re-log latched topics (e.g. /map) idle this long, to keep them in the backlog
     save_rrd: false             # writes the full stream to disk at the live rate
     recording_dir: /tmp/recordings
     image_topics: ["/camera/image_raw"]

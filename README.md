@@ -261,6 +261,7 @@ Without one, Rerun arranges views automatically.
 | `covariance_sigma` | `2.0` | size of the position covariance ellipse, in standard deviations |
 | `tf_rate_hz`, `joint_states_rate_hz`, `grid_map_rate_hz` | `0` (unlimited) | maximum logging rate per TF child frame, for joint states, and per grid map |
 | `marker_rate_hz`, `text_rate_hz` | `0` (unlimited) | maximum rate at which a marker topic's batches are re-logged (every marker is still recorded), and per text topic (dropped before deserializing; `log` mode loses the dropped entries) |
+| `relog_period` | `10.0` | seconds after which a latched topic's last message (QoS transient local, such as `/map`) and an unchanged camera pinhole are logged again, so they stay in the server's backlog; `0` disables |
 | `default_frame` | `""` | frame for messages with an empty `header.frame_id`, as RViz uses its fixed frame |
 | `camera_xyz` | `RDF` | what the `camera_info` frame's x, y, z axes point at, one letter each of U/D/R/L/F/B: `RDF` for ROS optical frames, `RUB` for USD-style camera frames |
 | `tf_frame_prefix` | `""` | prefix stripped from TF and header frame ids (e.g. `robot1/`) |
@@ -294,6 +295,13 @@ viewer, usually a browser tab over Wi-Fi.
   `server_memory_limit` small (it is the backlog a newly connected viewer receives), and leave
   `playback_newest_first` on so a new viewer shows live data before replaying history. The
   native viewer (`viewer:=native`) handles far higher rates than the web viewer.
+- **Late viewers and latched topics.** The server drops the oldest temporal data first, so a
+  map published once would leave the backlog after a while and a viewer connecting later would
+  never see it. A latched topic's last message, and an unchanged camera pinhole, are therefore
+  logged again after `relog_period` seconds without an update. Keep `relog_period` shorter
+  than the time `server_memory_limit` holds at your data rate. Latched topics are not logged as
+  static: the server keeps every static message and evicts all temporal data before any of
+  them, so a costmap or SLAM map re-published as static would crowd out the cameras.
 - **Batching.** The SDK batches rows into chunks every 0.2 s or 2 MiB by default. On a busy
   robot a larger `RERUN_FLUSH_TICK_SECS` (for example `0.5`) in the bridge's environment means
   fewer, larger chunks for the viewer, at the cost of that much latency.
