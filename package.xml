@@ -15,9 +15,11 @@
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
   <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>tf2_msgs</depend>
+  <depend>visualization_msgs</depend>
   <depend>rosidl_typesupport_introspection_cpp</depend>
   <depend>rmw</depend>
 

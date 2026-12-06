@@ -1,0 +1,250 @@
+// Copyright 2026 Yadunund Vijay
+// SPDX-License-Identifier: Apache-2.0
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+#include "rerun_ros_bridge/spatial_conversion.hpp"
+
+using rerun_ros_bridge::MarkerBatch;
+using rerun_ros_bridge::path_part;
+using rerun_ros_bridge::pointcloud_to_points;
+using rerun_ros_bridge::to_color;
+using rerun_ros_bridge::transform_point;
+using rerun_ros_bridge::turbo;
+using sensor_msgs::msg::PointField;
+
+namespace
+{
+
+sensor_msgs::msg::PointField field(const char * name, uint32_t offset, uint8_t datatype)
+{
+  sensor_msgs::msg::PointField f;
+  f.name = name;
+  f.offset = offset;
+  f.datatype = datatype;
+  f.count = 1;
+  return f;
+}
+
+void put_float(std::vector<uint8_t> & data, size_t at, float v)
+{
+  std::memcpy(data.data() + at, &v, sizeof(v));
+}
+
+// An unorganised xyz + rgb cloud (PCL layout: 16-byte points, rgb packed as
+// 0x00RRGGBB at offset 12) with `padding` unused bytes per row.
+sensor_msgs::msg::PointCloud2 xyzrgb_cloud(size_t count, size_t padding)
+{
+  sensor_msgs::msg::PointCloud2 msg;
+  msg.height = 1;
+  msg.width = count;
+  msg.fields = {field("x", 0, PointField::FLOAT32), field("y", 4, PointField::FLOAT32),
+    field("z", 8, PointField::FLOAT32), field("rgb", 12, PointField::FLOAT32)};
+  msg.point_step = 16;
+  msg.row_step = msg.point_step * count + padding;
+  msg.data.assign(msg.row_step, 0);
+  for (size_t i = 0; i < count; ++i) {
+    const size_t at = i * msg.point_step;
+    put_float(msg.data, at, static_cast<float>(i));
+    put_float(msg.data, at + 4, 2.f * i);
+    put_float(msg.data, at + 8, 3.f * i);
+    const uint32_t rgb = (0x10u * i) << 16 | 0x20u << 8 | 0x30u;  // R varies, G=0x20, B=0x30
+    std::memcpy(msg.data.data() + at + 12, &rgb, 4);
+  }
+  return msg;
+}
+
+}  // namespace
+
+TEST(SpatialConversion, PointCloudPositionsAndPackedRgb)
+{
+  const auto msg = xyzrgb_cloud(3, 5);
+  const auto cloud = pointcloud_to_points(msg, 1);
+  ASSERT_EQ(cloud.positions.size(), 3u);
+  ASSERT_EQ(cloud.colors.size(), 3u);
+  EXPECT_FLOAT_EQ(cloud.positions[2].x(), 2.f);
+  EXPECT_FLOAT_EQ(cloud.positions[2].y(), 4.f);
+  EXPECT_FLOAT_EQ(cloud.positions[2].z(), 6.f);
+  // Point 2 packs 0x00202030: R=0x20, G=0x20, B=0x30.
+  EXPECT_EQ(cloud.colors[2].r(), 0x20);
+  EXPECT_EQ(cloud.colors[2].g(), 0x20);
+  EXPECT_EQ(cloud.colors[2].b(), 0x30);
+  EXPECT_EQ(cloud.colors[1].r(), 0x10);
+}
+
+TEST(SpatialConversion, PointCloudStrideAndNanSkipping)
+{
+  auto msg = xyzrgb_cloud(6, 0);
+  put_float(msg.data, 2 * 16, std::numeric_limits<float>::quiet_NaN());  // point 2 invalid
+  const auto every_other = pointcloud_to_points(msg, 2);                 // points 0, 2, 4
+  EXPECT_EQ(every_other.positions.size(), 2u);                           // 2 dropped as NaN
+  EXPECT_EQ(every_other.colors.size(), 2u);
+  EXPECT_FLOAT_EQ(every_other.positions[1].x(), 4.f);
+}
+
+TEST(SpatialConversion, PointCloudIntensityGetsTurboColours)
+{
+  sensor_msgs::msg::PointCloud2 msg;
+  msg.height = 1;
+  msg.width = 2;
+  msg.fields = {field("x", 0, PointField::FLOAT32), field("y", 4, PointField::FLOAT32),
+    field("z", 8, PointField::FLOAT32), field("intensity", 12, PointField::UINT16)};
+  msg.point_step = 14;
+  msg.row_step = 28;
+  msg.data.assign(28, 0);
+  const uint16_t lo = 100, hi = 900;
+  std::memcpy(msg.data.data() + 12, &lo, 2);
+  std::memcpy(msg.data.data() + 14 + 12, &hi, 2);
+  const auto cloud = pointcloud_to_points(msg, 1);
+  ASSERT_EQ(cloud.colors.size(), 2u);
+  EXPECT_EQ(cloud.colors[0].rgba.rgba, turbo(0.f).rgba.rgba);
+  EXPECT_EQ(cloud.colors[1].rgba.rgba, turbo(1.f).rgba.rgba);
+  // Turbo runs from blue through green to red.
+  EXPECT_GT(turbo(0.1f).b(), turbo(0.1f).r());
+  EXPECT_GT(turbo(0.5f).g(), turbo(0.5f).b());
+  EXPECT_GT(turbo(0.9f).r(), turbo(0.9f).b());
+}
+
+TEST(SpatialConversion, CloudWithoutXyzIsEmpty)
+{
+  sensor_msgs::msg::PointCloud2 msg;
+  msg.width = 1;
+  msg.height = 1;
+  msg.point_step = 4;
+  msg.row_step = 4;
+  msg.data.assign(4, 0);
+  msg.fields = {field("intensity", 0, PointField::FLOAT32)};
+  EXPECT_TRUE(pointcloud_to_points(msg, 1).positions.empty());
+}
+
+TEST(SpatialConversion, TransformPointRotatesThenTranslates)
+{
+  geometry_msgs::msg::Pose pose;
+  pose.position.x = 10.0;
+  pose.position.y = 0.0;
+  pose.position.z = 1.0;
+  // 90 degrees about z: x -> y.
+  pose.orientation.z = std::sqrt(0.5);
+  pose.orientation.w = std::sqrt(0.5);
+  geometry_msgs::msg::Point p;
+  p.x = 1.0;
+  const auto out = transform_point(pose, p);
+  EXPECT_NEAR(out.x(), 10.f, 1e-5f);
+  EXPECT_NEAR(out.y(), 1.f, 1e-5f);
+  EXPECT_NEAR(out.z(), 1.f, 1e-5f);
+}
+
+TEST(SpatialConversion, ZeroQuaternionMeansNoRotation)
+{
+  geometry_msgs::msg::Pose pose;  // orientation left all-zero
+  geometry_msgs::msg::Point p;
+  p.x = 1.0;
+  p.y = 2.0;
+  p.z = 3.0;
+  const auto out = transform_point(pose, p);
+  EXPECT_FLOAT_EQ(out.x(), 1.f);
+  EXPECT_FLOAT_EQ(out.y(), 2.f);
+  EXPECT_FLOAT_EQ(out.z(), 3.f);
+}
+
+TEST(SpatialConversion, ColorRgbaToBytes)
+{
+  std_msgs::msg::ColorRGBA c;
+  c.r = 1.0f;
+  c.g = 0.5f;
+  c.b = 0.0f;
+  c.a = 2.0f;  // out of range is clamped
+  const auto out = to_color(c);
+  EXPECT_EQ(out.r(), 255);
+  EXPECT_EQ(out.g(), 128);
+  EXPECT_EQ(out.b(), 0);
+  EXPECT_EQ(out.a(), 255);
+}
+
+TEST(SpatialConversion, PathPartIsSafe)
+{
+  EXPECT_EQ(path_part("obstacle markers:front"), "obstacle_markers_front");
+  EXPECT_EQ(path_part("/map"), "_map");
+}
+
+namespace
+{
+
+visualization_msgs::msg::Marker marker(const char * ns, int32_t id, int32_t type, int32_t action)
+{
+  visualization_msgs::msg::Marker m;
+  m.ns = ns;
+  m.id = id;
+  m.type = type;
+  m.action = action;
+  m.scale.x = m.scale.y = m.scale.z = 0.1;
+  m.color.a = 1.0f;
+  return m;
+}
+
+}  // namespace
+
+TEST(MarkerBatch, GroupsByTypeAndFrame)
+{
+  using visualization_msgs::msg::Marker;
+  MarkerBatch batch("markers/graph");
+  EXPECT_EQ(batch.apply(marker("v", 1, Marker::CUBE, Marker::ADD), "map"), "");
+  EXPECT_EQ(batch.apply(marker("v", 2, Marker::CUBE_LIST, Marker::ADD), "map"), "");
+  EXPECT_EQ(batch.apply(marker("e", 1, Marker::LINE_STRIP, Marker::ADD), "map"), "");
+  EXPECT_EQ(batch.size(), 3u);
+  // Cubes and cube lists share one Boxes3D entity; the first frame owns the plain path.
+  EXPECT_EQ(batch.entity_for(Marker::CUBE, "map"), "markers/graph/cubes");
+  EXPECT_EQ(batch.entity_for(Marker::CUBE_LIST, "map"), "markers/graph/cubes");
+  EXPECT_EQ(batch.entity_for(Marker::CUBE, "odom"), "markers/graph/cubes/odom");
+  EXPECT_EQ(batch.entity_for(Marker::LINE_LIST, "map"), "markers/graph/lines");
+}
+
+TEST(MarkerBatch, DeleteAndDeleteAllRemoveMarkers)
+{
+  using visualization_msgs::msg::Marker;
+  MarkerBatch batch("markers");
+  batch.apply(marker("a", 1, Marker::SPHERE, Marker::ADD), "map");
+  batch.apply(marker("a", 2, Marker::SPHERE, Marker::ADD), "map");
+  batch.apply(marker("a", 1, Marker::SPHERE, Marker::DELETE), "map");
+  EXPECT_EQ(batch.size(), 1u);
+  batch.apply(marker("a", 1, Marker::SPHERE, Marker::DELETEALL), "map");
+  EXPECT_EQ(batch.size(), 0u);
+}
+
+TEST(MarkerBatch, RejectsWhatItCannotShow)
+{
+  using visualization_msgs::msg::Marker;
+  MarkerBatch batch("markers");
+  EXPECT_NE(batch.apply(marker("a", 1, 99, Marker::ADD), "map"), "");
+  EXPECT_NE(batch.apply(marker("a", 1, Marker::CUBE, Marker::ADD), ""), "");
+  EXPECT_EQ(batch.size(), 0u);
+}
+
+TEST(MarkerBatch, FlushLogsWithoutASink)
+{
+  using visualization_msgs::msg::Marker;
+  rerun::RecordingStream rec("rerun_ros_bridge_test");
+  MarkerBatch batch("markers");
+  for (int32_t type : {Marker::ARROW, Marker::CUBE, Marker::SPHERE, Marker::CYLINDER,
+      Marker::LINE_STRIP, Marker::LINE_LIST, Marker::CUBE_LIST, Marker::SPHERE_LIST,
+      Marker::POINTS, Marker::TEXT_VIEW_FACING, Marker::TRIANGLE_LIST})
+  {
+    auto m = marker("t", type, type, Marker::ADD);
+    geometry_msgs::msg::Point p;
+    for (int i = 0; i < 6; ++i) {
+      p.x = i;
+      m.points.push_back(p);
+    }
+    m.text = "label";
+    ASSERT_EQ(batch.apply(m, "map"), "");
+  }
+  batch.flush(rec);
+  batch.apply(marker("t", Marker::CUBE, Marker::CUBE, Marker::DELETEALL), "map");
+  batch.flush(rec);
+  EXPECT_EQ(batch.size(), 0u);
+}

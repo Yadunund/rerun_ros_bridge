@@ -27,14 +27,25 @@ ros-lyrical-ament-cmake-gtest = "*"
 ros-lyrical-rclcpp = "*"
 ros-lyrical-rclcpp-components = "*"
 ros-lyrical-geometry-msgs = "*"
+ros-lyrical-nav-msgs = "*"
 ros-lyrical-sensor-msgs = "*"
 ros-lyrical-std-msgs = "*"
 ros-lyrical-tf2-msgs = "*"
+ros-lyrical-visualization-msgs = "*"
+# Not linked: the example config logs /diagnostics as text through runtime introspection.
+ros-lyrical-diagnostic-msgs = "*"
+# Build application message packages in this workspace so text_topics can render them.
+ros-lyrical-rosidl-default-generators = "*"
 ros-lyrical-rosidl-typesupport-introspection-cpp = "*"
 ros-lyrical-rmw = "*"
 ros-lyrical-ros2run = "*"
+# ros2 launch for the shipped launch files, ros2 topic to inspect what the bridge sees.
+ros-lyrical-ros2launch = "*"
+ros-lyrical-launch-xml = "*"
+ros-lyrical-ros2topic = "*"
 # A middleware to run on: ROS 2's default, which needs no router.
 ros-lyrical-rmw-fastrtps-cpp = "*"
+ros-lyrical-rmw-zenoh-cpp = ">=0.10.5,<0.11"
 
 [tasks]
 build = "colcon build --symlink-install --cmake-args -G Ninja"

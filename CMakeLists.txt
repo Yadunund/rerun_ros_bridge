@@ -9,9 +9,11 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(tf2_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 find_package(rmw REQUIRED)
 find_package(rerun_sdk REQUIRED)
@@ -20,6 +22,7 @@ add_library(rerun_bridge_component SHARED
   src/image_conversion.cpp
   src/message_to_yaml.cpp
   src/rerun_bridge.cpp
+  src/spatial_conversion.cpp
 )
 target_include_directories(rerun_bridge_component PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -29,9 +32,11 @@ target_link_libraries(rerun_bridge_component PUBLIC
   rclcpp::rclcpp
   rclcpp_components::component
   ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${std_msgs_TARGETS}
   ${tf2_msgs_TARGETS}
+  ${visualization_msgs_TARGETS}
   rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp
   rmw::rmw
   rerun_sdk
@@ -66,6 +71,11 @@ if(BUILD_TESTING)
   ament_add_gtest(test_image_conversion test/test_image_conversion.cpp src/image_conversion.cpp)
   target_include_directories(test_image_conversion PRIVATE include)
   target_link_libraries(test_image_conversion rerun_sdk)
+  ament_add_gtest(test_spatial_conversion test/test_spatial_conversion.cpp src/spatial_conversion.cpp)
+  target_include_directories(test_spatial_conversion PRIVATE include)
+  target_link_libraries(test_spatial_conversion rerun_sdk
+    ${geometry_msgs_TARGETS} ${nav_msgs_TARGETS} ${sensor_msgs_TARGETS} ${std_msgs_TARGETS}
+    ${visualization_msgs_TARGETS})
 endif()
 
 ament_package()

@@ -35,7 +35,8 @@ This bridge keeps the idea (convert in C++, log with the SDK) and changes how it
 | Images | converted per message | rate-limited per topic, optionally downscaled; row padding and big-endian handled |
 | Time | header stamps, on a `timestamp` timeline | one `ros_time` timeline from the node clock; follows `/clock` with `use_sim_time` |
 | TF and robot model | TF only | URDF via Rerun's importer, moved by TF |
-| Point clouds, odometry, IMU | supported | not yet |
+| Point clouds | supported | supported, with grid maps, paths and markers |
+| Odometry, IMU | supported | not yet |
 | Rerun SDK | 0.23, fetched at build time | 0.37 from the environment (`GrpcServerSink`, `FileSink`) |
 | Other dependencies | OpenCV, yaml-cpp | none beyond ROS 2 and the Rerun SDK |
 | ROS 2 | Humble | Lyrical |
@@ -78,11 +79,17 @@ flowchart LR
      Images are rate-limited per topic (`image_rate_hz`) before any conversion.
    - `sensor_msgs/CompressedImage`: JPEG and PNG bytes are passed through without decoding.
    - `sensor_msgs/JointState`: one scalar series per joint.
+   - Spatial types (`spatial_topics`): point clouds, occupancy grids, paths and markers are
+     found in the graph by type, deserialized from a generic subscription and logged as Rerun
+     archetypes together with a `CoordinateFrame` naming their ROS frame, so the transform
+     tree places them. Marker poses are applied to the geometry before logging.
    - Any other type (`text_topics`): the node looks up the topic's type in the graph, loads its
      introspection typesupport at runtime, subscribes with a generic (serialized)
      subscription, and renders each message as YAML. Topics are retried every second until
-     they appear. These subscriptions are reliable and transient-local, so a latched topic's
-     current value arrives on subscribe.
+     they appear.
+   - Discovered subscriptions copy their publishers' QoS: reliable only when every publisher
+     is, transient-local only when every publisher is, so latched and best-effort topics both
+     match and a latched topic's current value arrives on subscribe.
 3. **Time.** Before each log call the recording's `ros_time` timeline is set from the node's
    clock. With `use_sim_time` that follows `/clock` and is shown as elapsed time; otherwise it is
    wall-clock time, shown as dates. Using one clock at receipt keeps all streams on one timeline
@@ -110,9 +117,14 @@ applies padding removal and downscaling).
 |---|---|---|
 | `sensor_msgs/Image` | `Image` / `DepthImage` | rgb8, bgr8, rgba8, bgra8, mono8, mono16, 16UC1 (mm), 32FC1 (m) |
 | `sensor_msgs/CompressedImage` | `EncodedImage` | JPEG/PNG passed through |
+| `sensor_msgs/CameraInfo` (`camera_info_topics`) | `Pinhole` on the image entity | intrinsics follow the logged image size; the camera frame is the header frame, with ROS optical axes (x right, y down, z forward) |
 | `sensor_msgs/JointState` | `Scalars` per joint | |
+| `sensor_msgs/PointCloud2` (`spatial_topics`) | `Points3D` | colours from a packed `rgb`/`rgba` field, else `intensity` through the turbo colormap; rate-limited and optionally strided |
+| `nav_msgs/OccupancyGrid` (`spatial_topics`) | `GridMap` | ROS cell values with the RViz map colormap, posed at the grid origin |
+| `nav_msgs/Path` (`spatial_topics`) | `LineStrips3D` | an empty path clears the entity |
+| `visualization_msgs/Marker`, `MarkerArray` (`spatial_topics`) | `Arrows3D`, `Boxes3D`, `Ellipsoids3D`, `Cylinders3D`, `LineStrips3D`, `Points3D`, `Mesh3D`, `Asset3D` | markers of a topic are batched into one entity per archetype group and frame (`<entity>/cubes`, `/lines`, ...), addressed by `ns`/`id` for DELETE and DELETEALL; `lifetime` is ignored |
 | `std_msgs/String` robot description (`robot_description_topic`) | URDF via Rerun's importer | meshes resolved through the ROS environment; logged once, static |
-| `tf2_msgs/TFMessage` on `/tf`, `/tf_static` (`log_tf`) | `Transform3D` with `parent_frame` / `child_frame` | moves the imported robot; static transforms the URDF already defines are skipped |
+| `tf2_msgs/TFMessage` on `/tf`, `/tf_static` (`log_tf`) | `Transform3D` with `parent_frame` / `child_frame` | moves the imported robot; static transforms the URDF already defines are skipped; `tf_frame_prefix` is dropped from frame ids so a `robot_state_publisher` `frame_prefix` still matches the URDF's link names |
 | any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime |
 
 ## Quick start
@@ -179,6 +191,7 @@ Without one, Rerun arranges views automatically.
 | `save_rrd`, `recording_dir` | `false`, `""` | also write an `.rrd` file into this directory |
 | `image_topics`, `image_entities` | `[]` | `sensor_msgs/Image` topics and their entity paths |
 | `compressed_image_topics`, `compressed_image_entities` | `[]` | `sensor_msgs/CompressedImage` topics and entity paths |
+| `camera_info_topics`, `camera_info_entities` | `[]` | `sensor_msgs/CameraInfo` topics and the image entity each describes; logged as a `Pinhole` so the 3D view projects that image at its camera pose |
 | `image_rate_hz` | `5.0` | maximum logging rate per image topic |
 | `image_max_width` | `640` | downscale wider frames; `0` disables |
 | `joint_states_topic`, `joint_states_entity` | `""`, `joints` | joint state topic and entity prefix |
@@ -186,6 +199,13 @@ Without one, Rerun arranges views automatically.
 | `log_tf` | `false` | log `/tf` and `/tf_static` as named transform frames |
 | `blueprint_file` | `""` | a `.rbl` blueprint to send as the viewer layout |
 | `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |
+| `spatial_topics`, `spatial_entities` | `[]` | point cloud, occupancy grid, path and marker topics (type discovered at runtime) and their entity paths |
+| `pointcloud_rate_hz`, `pointcloud_stride` | `5.0`, `1` | maximum logging rate per cloud, and keep only every n-th point |
+| `path_radius` | `0.05` | line radius for paths, in metres |
+| `tf_rate_hz`, `joint_states_rate_hz`, `grid_map_rate_hz` | `0` (unlimited) | maximum logging rate per TF child frame, for joint states, and per grid map |
+| `default_frame` | `""` | frame for messages with an empty `header.frame_id`, as RViz uses its fixed frame |
+| `camera_xyz` | `RDF` | what the `camera_info` frame's x, y, z axes point at, one letter each of U/D/R/L/F/B: `RDF` for ROS optical frames, `RUB` for USD-style camera frames |
+| `tf_frame_prefix` | `""` | prefix stripped from TF and header frame ids (e.g. `robot1/`) |
 
 See [`config/example.yaml`](config/example.yaml).
 

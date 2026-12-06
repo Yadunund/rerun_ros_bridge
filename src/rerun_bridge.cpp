@@ -11,31 +11,46 @@
 // Nothing here is specific to any application: what to log is configured by
 // parameters (topic -> entity path). Topics of any type can be logged as text:
 // their type is discovered at runtime and rendered through introspection.
+// Spatial topics (point clouds, grids, paths, markers) are discovered the same
+// way and converted to Rerun archetypes placed in their ROS frame.
 
+#include <array>
+#include <cctype>
 #include <chrono>
-#include <regex>
-#include <set>
+#include <cmath>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <regex>
+#include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <rclcpp/generic_subscription.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/serialization.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <rerun.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/string.hpp>
-#include <geometry_msgs/msg/transform_stamped.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
+#include <visualization_msgs/msg/marker.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include "rerun_ros_bridge/image_conversion.hpp"
 #include "rerun_ros_bridge/message_to_yaml.hpp"
+#include "rerun_ros_bridge/spatial_conversion.hpp"
 
 namespace rerun_ros_bridge
 {
@@ -57,6 +72,25 @@ public:
     image_period_ = std::chrono::duration<double>(
       1.0 / std::max(0.01, declare_parameter<double>("image_rate_hz", 5.0)));
     image_max_width_ = static_cast<uint32_t>(declare_parameter<int>("image_max_width", 640));
+    pointcloud_period_ = std::chrono::duration<double>(
+      1.0 / std::max(0.01, declare_parameter<double>("pointcloud_rate_hz", 5.0)));
+    pointcloud_stride_ = static_cast<size_t>(
+      std::max<int64_t>(1, declare_parameter<int>("pointcloud_stride", 1)));
+    path_radius_ = static_cast<float>(declare_parameter<double>("path_radius", 0.05));
+    // 0 disables a limit. TF and joint states arrive at 100 Hz or more, far above
+    // what a viewer needs; grid maps are large.
+    tf_period_ = period_from_hz(declare_parameter<double>("tf_rate_hz", 0.0));
+    joint_period_ = period_from_hz(declare_parameter<double>("joint_states_rate_hz", 0.0));
+    grid_map_period_ = period_from_hz(declare_parameter<double>("grid_map_rate_hz", 0.0));
+    // Dropped from every TF and header frame id, so frames published with a
+    // robot_state_publisher frame_prefix match the URDF's link names.
+    tf_frame_prefix_ = declare_parameter<std::string>("tf_frame_prefix", "");
+    // Frame for messages published with an empty header.frame_id, as RViz assumes
+    // its fixed frame for them.
+    default_frame_ = declare_parameter<std::string>("default_frame", "");
+    // Axis convention of camera_info frames: ROS optical frames are RDF (x right,
+    // y down, z forward); simulators that publish USD camera frames need RUB.
+    camera_xyz_ = declare_parameter<std::string>("camera_xyz", "RDF");
 
     setup_sinks(serve, bind_ip, port, memory_limit, save, recording_dir);
     // ROS frames are right-handed with z up (REP 103).
@@ -83,13 +117,31 @@ public:
       "compressed_image_entities", std::vector<std::string>{});
     subscribe_compressed_images(compressed_topics, compressed_entities);
 
+    // CameraInfo intrinsics become a Pinhole on an image entity, so the 3D view
+    // projects that image at the camera pose.
+    auto camera_info_topics = declare_parameter<std::vector<std::string>>(
+      "camera_info_topics", std::vector<std::string>{});
+    auto camera_info_entities = declare_parameter<std::vector<std::string>>(
+      "camera_info_entities", std::vector<std::string>{});
+    subscribe_camera_infos(camera_info_topics, camera_info_entities);
+
     text_topics_ = declare_parameter<std::vector<std::string>>("text_topics", std::vector<std::string>{});
     text_entities_ = declare_parameter<std::vector<std::string>>("text_entities", std::vector<std::string>{});
     // "log" appends each message to a TextLog; "document" shows the latest as a TextDocument.
     text_modes_ = declare_parameter<std::vector<std::string>>("text_modes", std::vector<std::string>{});
-    if (!text_topics_.empty()) {
+    spatial_topics_ = declare_parameter<std::vector<std::string>>(
+      "spatial_topics", std::vector<std::string>{});
+    spatial_entities_ = declare_parameter<std::vector<std::string>>(
+      "spatial_entities", std::vector<std::string>{});
+    // Callback groups are created up front: groups created later, from within a
+    // timer callback, are not picked up by the executor the node is spinning on.
+    for (size_t i = 0; i < spatial_topics_.size(); ++i) {
+      spatial_groups_.push_back(
+        create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive));
+    }
+    if (!text_topics_.empty() || !spatial_topics_.empty()) {
       // Types are only known once someone publishes, so keep looking until every topic is found.
-      discover_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {discover_text_topics();});
+      discover_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {discover_topics();});
     }
 
     // The robot model: the URDF goes to Rerun's importer, which names a transform frame
@@ -167,6 +219,7 @@ private:
   {
     for (size_t i = 0; i < topics.size(); ++i) {
       const std::string entity = i < entities.size() ? entities[i] : topics[i];
+      raw_image_entities_.insert(entity);
       auto group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
       rclcpp::SubscriptionOptions opts;
       opts.callback_group = group;
@@ -175,6 +228,57 @@ private:
         [this, entity](sensor_msgs::msg::Image::ConstSharedPtr msg) {on_image(entity, *msg);},
         opts));
     }
+  }
+
+  void subscribe_camera_infos(
+    const std::vector<std::string> & topics, const std::vector<std::string> & entities)
+  {
+    for (size_t i = 0; i < topics.size(); ++i) {
+      const std::string entity = i < entities.size() ? entities[i] : topics[i];
+      camera_info_subs_.push_back(create_subscription<sensor_msgs::msg::CameraInfo>(
+        topics[i], rclcpp::SensorDataQoS(),
+        [this, entity](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
+          on_camera_info(entity, *msg);
+        }));
+    }
+  }
+
+  // The pinhole describes the image as logged: raw images may be downscaled by
+  // pack_image's stride, compressed ones pass through at full resolution.
+  void on_camera_info(const std::string & entity, const sensor_msgs::msg::CameraInfo & msg)
+  {
+    const bool downscaled = raw_image_entities_.count(entity) > 0;
+    const float scale = downscaled ?
+      1.f / static_cast<float>(downscale_stride(msg.width, image_max_width_)) : 1.f;
+    const float fx = static_cast<float>(msg.k[0]) * scale;
+    const float fy = static_cast<float>(msg.k[4]) * scale;
+    const float cx = static_cast<float>(msg.k[2]) * scale;
+    const float cy = static_cast<float>(msg.k[5]) * scale;
+    const float width = std::floor(static_cast<float>(msg.width) * scale);
+    const float height = std::floor(static_cast<float>(msg.height) * scale);
+    const std::string camera_frame = frame(msg.header.frame_id);
+    if (camera_frame.empty()) {
+      warn_once(entity, "camera_info without a frame_id");
+      return;
+    }
+    {
+      // Intrinsics are constant in practice; log them again only when they change.
+      const auto key = std::make_tuple(fx, fy, cx, cy, width, height, camera_frame);
+      std::lock_guard<std::mutex> lock(pinhole_mutex_);
+      auto it = pinholes_.find(entity);
+      if (it != pinholes_.end() && it->second == key) {
+        return;
+      }
+      pinholes_[entity] = key;
+    }
+    set_time();
+    // Column-major K.
+    const rerun::components::PinholeProjection image_from_camera(
+      std::array<float, 9>{fx, 0.f, 0.f, 0.f, fy, 0.f, cx, cy, 1.f});
+    rec_.log(entity, rerun::Pinhole(image_from_camera)
+      .with_resolution(width, height)
+      .with_camera_xyz(camera_axes())
+      .with_parent_frame(camera_frame));
   }
 
   void subscribe_compressed_images(
@@ -193,13 +297,22 @@ private:
     }
   }
 
-  // Rate-limit per entity so a 30 fps camera does not flood the viewer.
-  bool due(const std::string & entity)
+  static std::chrono::duration<double> period_from_hz(double hz)
   {
+    return std::chrono::duration<double>(hz > 0.0 ? 1.0 / hz : 0.0);
+  }
+
+  // Rate-limit per entity so a 30 fps camera or a lidar does not flood the viewer.
+  // A zero period never limits.
+  bool due(const std::string & entity, std::chrono::duration<double> period)
+  {
+    if (period.count() <= 0.0) {
+      return true;
+    }
     std::lock_guard<std::mutex> lock(rate_mutex_);
     const auto now = std::chrono::steady_clock::now();
     auto it = last_logged_.find(entity);
-    if (it != last_logged_.end() && now - it->second < image_period_) {
+    if (it != last_logged_.end() && now - it->second < period) {
       return false;
     }
     last_logged_[entity] = now;
@@ -219,9 +332,24 @@ private:
     }
   }
 
+  // A ROS frame id as a Rerun transform frame: tf2 ignores a leading slash, the
+  // configured prefix is dropped so TF frames match URDF link names, and an empty
+  // id falls back to default_frame.
+  std::string frame(const std::string & id) const
+  {
+    std::string f = id;
+    if (!f.empty() && f.front() == '/') {
+      f.erase(0, 1);
+    }
+    if (!tf_frame_prefix_.empty() && f.rfind(tf_frame_prefix_, 0) == 0) {
+      f.erase(0, tf_frame_prefix_.size());
+    }
+    return f.empty() ? default_frame_ : f;
+  }
+
   void on_image(const std::string & entity, const sensor_msgs::msg::Image & msg)
   {
-    if (!due(entity)) {
+    if (!due(entity, image_period_)) {
       return;
     }
     const auto info = lookup_encoding(msg.encoding);
@@ -252,7 +380,7 @@ private:
 
   void on_compressed_image(const std::string & entity, const sensor_msgs::msg::CompressedImage & msg)
   {
-    if (!due(entity)) {
+    if (!due(entity, image_period_)) {
       return;
     }
     set_time();
@@ -266,6 +394,9 @@ private:
 
   void on_joint_state(const sensor_msgs::msg::JointState & msg)
   {
+    if (!due(joint_entity_, joint_period_)) {
+      return;
+    }
     set_time();
     for (size_t i = 0; i < msg.name.size() && i < msg.position.size(); ++i) {
       rec_.log(joint_entity_ + "/" + msg.name[i], rerun::Scalars(msg.position[i]));
@@ -311,7 +442,7 @@ private:
       pending.swap(pending_static_);
     }
     for (const auto & t : pending) {
-      if (!urdf_links_.count(t.child_frame_id)) {
+      if (!urdf_links_.count(frame(t.child_frame_id))) {
         log_transform(t, true);
       }
     }
@@ -324,7 +455,9 @@ private:
     if (!is_static) {
       set_time();
       for (const auto & t : msg.transforms) {
-        log_transform(t, false);
+        if (due("tf/" + frame(t.child_frame_id), tf_period_)) {
+          log_transform(t, false);
+        }
       }
       return;
     }
@@ -337,7 +470,7 @@ private:
           pending_static_.push_back(t);
           continue;
         }
-        if (urdf_links_.count(t.child_frame_id)) {
+        if (urdf_links_.count(frame(t.child_frame_id))) {
           continue;
         }
       }
@@ -349,14 +482,15 @@ private:
   {
     const auto & p = t.transform.translation;
     const auto & q = t.transform.rotation;
+    const std::string child = frame(t.child_frame_id);
     auto transform = rerun::Transform3D::from_translation_rotation(
       {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)},
       rerun::Quaternion::from_xyzw(
         static_cast<float>(q.x), static_cast<float>(q.y), static_cast<float>(q.z),
         static_cast<float>(q.w)))
-      .with_parent_frame(t.header.frame_id)
-      .with_child_frame(t.child_frame_id);
-    const std::string entity = "tf/" + t.child_frame_id;
+      .with_parent_frame(frame(t.header.frame_id))
+      .with_child_frame(child);
+    const std::string entity = "tf/" + child;
     if (is_static) {
       rec_.log_static(entity, transform);
     } else {
@@ -364,7 +498,38 @@ private:
     }
   }
 
-  void discover_text_topics()
+  // Follow the publishers' QoS so one subscription suits both latched
+  // (transient-local) and best-effort sensor topics: a stricter subscription
+  // than the publisher would never match.
+  rclcpp::QoS qos_matching_publishers(const std::string & topic)
+  {
+    rclcpp::QoS qos(10);
+    const auto infos = get_publishers_info_by_topic(topic);
+    bool all_reliable = true;
+    bool all_transient = !infos.empty();
+    for (const auto & info : infos) {
+      const auto & profile = info.qos_profile();
+      if (profile.reliability() == rclcpp::ReliabilityPolicy::BestEffort) {
+        all_reliable = false;
+      }
+      if (profile.durability() != rclcpp::DurabilityPolicy::TransientLocal) {
+        all_transient = false;
+      }
+    }
+    if (all_reliable) {
+      qos.reliable();
+    } else {
+      qos.best_effort();
+    }
+    if (all_transient) {
+      qos.transient_local();
+    } else {
+      qos.durability_volatile();
+    }
+    return qos;
+  }
+
+  void discover_topics()
   {
     const auto graph = get_topic_names_and_types();
     bool all_found = true;
@@ -378,36 +543,195 @@ private:
         all_found = false;
         continue;
       }
-      const std::string type = it->second.front();
       const std::string entity = i < text_entities_.size() ? text_entities_[i] : topic;
       const bool as_log = !(i < text_modes_.size() && text_modes_[i] == "document");
-      std::shared_ptr<MessageToYaml> renderer;
-      try {
-        renderer = std::make_shared<MessageToYaml>(type);
-      } catch (const std::exception & e) {
-        RCLCPP_WARN(get_logger(), "Cannot log %s (%s): %s", topic.c_str(), type.c_str(), e.what());
-        text_subs_[topic] = nullptr;  // do not retry a type we cannot load
+      subscribe_text(topic, it->second.front(), entity, as_log);
+    }
+    for (size_t i = 0; i < spatial_topics_.size(); ++i) {
+      const auto & topic = spatial_topics_[i];
+      if (spatial_subs_.count(topic)) {
         continue;
       }
-      // Reliable and transient-local, so a latched topic's current value arrives on subscribe.
-      const auto qos = rclcpp::QoS(10).reliable().transient_local();
-      text_subs_[topic] = create_generic_subscription(
-        topic, type, qos,
-        [this, entity, as_log, renderer](std::shared_ptr<const rclcpp::SerializedMessage> msg) {
-          const std::string text = renderer->render(*msg);
-          set_time();
-          if (as_log) {
-            rec_.log(entity, rerun::TextLog(text));
-          } else {
-            // A fenced block keeps the YAML's line breaks and indentation.
-            rec_.log(entity, rerun::TextDocument("```yaml\n" + text + "\n```")
-              .with_media_type(rerun::MediaType::markdown()));
-          }
-        });
-      RCLCPP_INFO(get_logger(), "Logging %s (%s) as text at %s", topic.c_str(), type.c_str(), entity.c_str());
+      auto it = graph.find(topic);
+      if (it == graph.end() || it->second.empty()) {
+        all_found = false;
+        continue;
+      }
+      const std::string entity = i < spatial_entities_.size() ? spatial_entities_[i] : topic;
+      subscribe_spatial(topic, it->second.front(), entity, spatial_groups_[i]);
     }
     if (all_found) {
       discover_timer_->cancel();
+    }
+  }
+
+  void subscribe_text(
+    const std::string & topic, const std::string & type, const std::string & entity, bool as_log)
+  {
+    std::shared_ptr<MessageToYaml> renderer;
+    try {
+      renderer = std::make_shared<MessageToYaml>(type);
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(get_logger(), "Cannot log %s (%s): %s", topic.c_str(), type.c_str(), e.what());
+      text_subs_[topic] = nullptr;  // do not retry a type we cannot load
+      return;
+    }
+    text_subs_[topic] = create_generic_subscription(
+      topic, type, qos_matching_publishers(topic),
+      [this, entity, as_log, renderer](std::shared_ptr<const rclcpp::SerializedMessage> msg) {
+        const std::string text = renderer->render(*msg);
+        set_time();
+        if (as_log) {
+          rec_.log(entity, rerun::TextLog(text));
+        } else {
+          // A fenced block keeps the YAML's line breaks and indentation.
+          rec_.log(entity, rerun::TextDocument("```yaml\n" + text + "\n```")
+            .with_media_type(rerun::MediaType::markdown()));
+        }
+      });
+    RCLCPP_INFO(get_logger(), "Logging %s (%s) as text at %s", topic.c_str(), type.c_str(), entity.c_str());
+  }
+
+  using SerializedHandler = std::function<void(const rclcpp::SerializedMessage &)>;
+
+  template<typename MessageT>
+  static SerializedHandler typed(std::function<void(const MessageT &)> handler)
+  {
+    return [handler](const rclcpp::SerializedMessage & serialized) {
+             static const rclcpp::Serialization<MessageT> serialization;
+             MessageT msg;
+             serialization.deserialize_message(&serialized, &msg);
+             handler(msg);
+           };
+  }
+
+  void subscribe_spatial(
+    const std::string & topic, const std::string & type, const std::string & entity,
+    rclcpp::CallbackGroup::SharedPtr group)
+  {
+    SerializedHandler handler;
+    if (type == "sensor_msgs/msg/PointCloud2") {
+      handler = typed<sensor_msgs::msg::PointCloud2>(
+        [this, entity, topic](const sensor_msgs::msg::PointCloud2 & msg) {
+          on_pointcloud(topic, entity, msg);
+        });
+    } else if (type == "nav_msgs/msg/OccupancyGrid") {
+      handler = typed<nav_msgs::msg::OccupancyGrid>(
+        [this, entity, topic](const nav_msgs::msg::OccupancyGrid & msg) {
+          if (!due(entity, grid_map_period_)) {
+            return;
+          }
+          const std::string in_frame = frame(msg.header.frame_id);
+          if (in_frame.empty()) {
+            warn_once(topic, "message without a frame_id");
+            return;
+          }
+          set_time();
+          rec_.log(entity, occupancy_grid_to_grid_map(msg), rerun::CoordinateFrame(in_frame));
+        });
+    } else if (type == "nav_msgs/msg/Path") {
+      handler = typed<nav_msgs::msg::Path>(
+        [this, entity, topic](const nav_msgs::msg::Path & msg) {
+          set_time();
+          if (msg.poses.empty()) {
+            // Planners publish an empty path to retract the previous one.
+            rec_.log(entity, rerun::Clear::FLAT);
+            return;
+          }
+          const std::string in_frame = frame(msg.header.frame_id);
+          if (in_frame.empty()) {
+            warn_once(topic, "message without a frame_id");
+            return;
+          }
+          rec_.log(entity, path_to_line_strip(msg, path_radius_), rerun::CoordinateFrame(in_frame));
+        });
+    } else if (type == "visualization_msgs/msg/Marker") {
+      // One batch per topic; its callback group is mutually exclusive, so no lock.
+      auto batch = std::make_shared<MarkerBatch>(entity);
+      handler = typed<visualization_msgs::msg::Marker>(
+        [this, batch, topic](const visualization_msgs::msg::Marker & msg) {
+          warn_once(topic, batch->apply(msg, frame(msg.header.frame_id)));
+          set_time();
+          batch->flush(rec_);
+        });
+    } else if (type == "visualization_msgs/msg/MarkerArray") {
+      auto batch = std::make_shared<MarkerBatch>(entity);
+      handler = typed<visualization_msgs::msg::MarkerArray>(
+        [this, batch, topic](const visualization_msgs::msg::MarkerArray & msg) {
+          for (const auto & marker : msg.markers) {
+            warn_once(topic, batch->apply(marker, frame(marker.header.frame_id)));
+          }
+          set_time();
+          batch->flush(rec_);
+        });
+    } else {
+      RCLCPP_WARN(get_logger(), "Cannot show %s: no spatial conversion for %s", topic.c_str(),
+        type.c_str());
+      spatial_subs_[topic] = nullptr;  // do not retry a type we cannot convert
+      return;
+    }
+
+    rclcpp::SubscriptionOptions opts;
+    opts.callback_group = std::move(group);
+    spatial_subs_[topic] = create_generic_subscription(
+      topic, type, qos_matching_publishers(topic),
+      [handler](std::shared_ptr<const rclcpp::SerializedMessage> msg) {handler(*msg);}, opts);
+    RCLCPP_INFO(get_logger(), "Logging %s (%s) at %s", topic.c_str(), type.c_str(), entity.c_str());
+  }
+
+  void on_pointcloud(
+    const std::string & topic, const std::string & entity, const sensor_msgs::msg::PointCloud2 & msg)
+  {
+    if (!due(entity, pointcloud_period_)) {
+      return;
+    }
+    const std::string in_frame = frame(msg.header.frame_id);
+    if (in_frame.empty()) {
+      warn_once(topic, "message without a frame_id");
+      return;
+    }
+    auto cloud = pointcloud_to_points(msg, pointcloud_stride_);
+    set_time();
+    auto points = rerun::Points3D(std::move(cloud.positions));
+    if (!cloud.colors.empty()) {
+      points = std::move(points).with_colors(std::move(cloud.colors));
+    }
+    rec_.log(entity, points, rerun::CoordinateFrame(in_frame));
+  }
+
+  // camera_xyz names what the camera frame's x, y and z axes point at, one
+  // letter each out of U/D/R/L/F/B (up, down, right, left, forward, back).
+  rerun::components::ViewCoordinates camera_axes()
+  {
+    using rerun::encodings::ViewDir;
+    static const std::unordered_map<char, ViewDir> letters = {
+      {'U', ViewDir::Up}, {'D', ViewDir::Down}, {'R', ViewDir::Right},
+      {'L', ViewDir::Left}, {'F', ViewDir::Forward}, {'B', ViewDir::Back}};
+    std::array<ViewDir, 3> axes{ViewDir::Right, ViewDir::Down, ViewDir::Forward};
+    bool valid = camera_xyz_.size() == 3;
+    for (size_t i = 0; valid && i < 3; ++i) {
+      auto it = letters.find(static_cast<char>(std::toupper(camera_xyz_[i])));
+      valid = it != letters.end();
+      if (valid) {
+        axes[i] = it->second;
+      }
+    }
+    if (!valid) {
+      RCLCPP_WARN_ONCE(get_logger(), "Unknown camera_xyz '%s', using RDF", camera_xyz_.c_str());
+      return rerun::components::ViewCoordinates::RDF;
+    }
+    return rerun::components::ViewCoordinates(axes[0], axes[1], axes[2]);
+  }
+
+  // Marker streams repeat the same problem every message; report each topic once.
+  void warn_once(const std::string & topic, const std::string & warning)
+  {
+    if (warning.empty()) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(warned_mutex_);
+    if (warned_.insert(topic).second) {
+      RCLCPP_WARN(get_logger(), "%s: %s", topic.c_str(), warning.c_str());
     }
   }
 
@@ -415,11 +739,24 @@ private:
   std::vector<std::string> text_topics_;
   std::vector<std::string> text_entities_;
   std::vector<std::string> text_modes_;
+  std::vector<std::string> spatial_topics_;
+  std::vector<std::string> spatial_entities_;
   rclcpp::TimerBase::SharedPtr discover_timer_;
   std::unordered_map<std::string, rclcpp::GenericSubscription::SharedPtr> text_subs_;
+  std::unordered_map<std::string, rclcpp::GenericSubscription::SharedPtr> spatial_subs_;
+  std::vector<rclcpp::CallbackGroup::SharedPtr> spatial_groups_;
   std::string rrd_path_;
   std::chrono::duration<double> image_period_{0.2};
+  std::chrono::duration<double> pointcloud_period_{0.2};
+  std::chrono::duration<double> tf_period_{0.0};
+  std::chrono::duration<double> joint_period_{0.0};
+  std::chrono::duration<double> grid_map_period_{0.0};
   uint32_t image_max_width_{640};
+  size_t pointcloud_stride_{1};
+  float path_radius_{0.05f};
+  std::string tf_frame_prefix_;
+  std::string default_frame_;
+  std::string camera_xyz_;
   std::string joint_entity_;
   std::string robot_entity_;
 
@@ -432,8 +769,17 @@ private:
   std::mutex rate_mutex_;
   std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_logged_;
 
+  std::mutex warned_mutex_;
+  std::set<std::string> warned_;
+
+  std::mutex pinhole_mutex_;
+  std::unordered_map<std::string, std::tuple<float, float, float, float, float, float, std::string>>
+  pinholes_;
+
   std::vector<rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr> image_subs_;
   std::vector<rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr> compressed_subs_;
+  std::vector<rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr> camera_info_subs_;
+  std::set<std::string> raw_image_entities_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr description_sub_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_sub_;

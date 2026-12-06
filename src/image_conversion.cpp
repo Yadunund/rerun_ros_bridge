@@ -39,15 +39,20 @@ std::optional<EncodingInfo> lookup_encoding(const std::string & encoding)
   return it->second;
 }
 
+uint32_t downscale_stride(uint32_t width, uint32_t max_width)
+{
+  if (max_width > 0 && width > max_width) {
+    return (width + max_width - 1) / max_width;
+  }
+  return 1;
+}
+
 PackedImage pack_image(
   const uint8_t * data, size_t data_size, uint32_t width, uint32_t height, uint32_t step,
   const EncodingInfo & info, bool is_bigendian, uint32_t max_width)
 {
   const size_t pixel_size = static_cast<size_t>(info.channels) * info.bytes_per_channel;
-  uint32_t stride = 1;
-  if (max_width > 0 && width > max_width) {
-    stride = (width + max_width - 1) / max_width;
-  }
+  const uint32_t stride = downscale_stride(width, max_width);
 
   PackedImage out;
   out.width = width / stride;

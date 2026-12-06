@@ -36,6 +36,9 @@ struct EncodingInfo
 /// Returns nullopt for encodings the bridge does not handle (e.g. Bayer).
 std::optional<EncodingInfo> lookup_encoding(const std::string & encoding);
 
+/// Integer stride that brings `width` under `max_width` (1 when no downscaling applies).
+uint32_t downscale_stride(uint32_t width, uint32_t max_width);
+
 /// A packed image buffer, ready to hand to the Rerun SDK.
 struct PackedImage
 {
