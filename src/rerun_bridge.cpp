@@ -443,8 +443,26 @@ private:
       return;
     }
     set_time();
-    // ROS formats look like "jpeg" or "rgb8; jpeg compressed bgr8".
+    // ROS formats look like "jpeg", "rgb8; jpeg compressed bgr8", "16UC1; png compressed" or
+    // "16UC1; compressedDepth png". Single-channel 16-bit or float PNGs are depth: logged as
+    // depth so the viewer decodes them to distances and colours them by range.
     const bool png = msg.format.find("png") != std::string::npos;
+    const bool depth = png && (msg.format.find("16UC1") != std::string::npos ||
+      msg.format.find("mono16") != std::string::npos ||
+      msg.format.find("32FC1") != std::string::npos ||
+      msg.format.find("compressedDepth") != std::string::npos);
+    if (depth) {
+      // image_transport's compressedDepth prefixes the PNG with a 12-byte header.
+      const size_t skip = msg.format.find("compressedDepth") != std::string::npos ? 12 : 0;
+      if (msg.data.size() <= skip) {
+        return;
+      }
+      rec_.log(entity, rerun::EncodedDepthImage()
+        .with_blob(rerun::components::Blob(rerun::Collection<uint8_t>::borrow(
+          msg.data.data() + skip, msg.data.size() - skip)))
+        .with_media_type(rerun::MediaType::png()));
+      return;
+    }
     // Borrowed, not copied: log() serialises synchronously before returning.
     rec_.log(entity, rerun::EncodedImage::from_bytes(
       rerun::Collection<uint8_t>::borrow(msg.data.data(), msg.data.size()),
