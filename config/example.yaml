@@ -21,3 +21,12 @@
     text_modes: ["log"]         # log (append) | document (latest)
     joint_states_topic: /joint_states
     joint_states_entity: robot/joints
+    # Spatial topics: the type is discovered at runtime (point clouds, laser scans,
+    # occupancy grids, paths, odometry, poses, markers).
+    # spatial_topics: ["/scan", "/odom", "/goal_pose", "/amcl_pose"]
+    # spatial_entities: ["world/scan", "world/odom", "world/goal", "world/amcl"]
+    # laserscan_rate_hz: 5.0
+    # odometry_rate_hz: 10.0
+    # odometry_trail_length: 500   # positions kept in the trail; 0 draws none
+    # pose_arrow_length: 0.5
+    # covariance_sigma: 2.0        # size of the position covariance ellipse
