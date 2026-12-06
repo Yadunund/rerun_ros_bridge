@@ -11,7 +11,7 @@
 // Nothing here is specific to any application: what to log is configured by
 // parameters (topic -> entity path). Topics of any type can be logged as text:
 // their type is discovered at runtime and rendered through introspection.
-// Spatial topics (point clouds, grids, paths, markers) are discovered the same
+// Spatial topics (point clouds, laser scans, grids, paths, odometry, poses, markers) are discovered the same
 // way and converted to Rerun archetypes placed in their ROS frame.
 
 #include <array>
@@ -28,8 +28,11 @@
 #include <utility>
 #include <vector>
 
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rclcpp/generic_subscription.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -39,7 +42,9 @@
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 #include <visualization_msgs/msg/marker.hpp>
@@ -81,6 +86,15 @@ public:
     // Clouds with more points are strided down to this many; 0 disables the cap.
     pointcloud_max_points_ = static_cast<size_t>(
       std::max<int64_t>(0, declare_parameter<int>("pointcloud_max_points", 100000)));
+    laserscan_period_ = period_from_hz(declare_parameter<double>("laserscan_rate_hz", 5.0));
+    odometry_period_ = period_from_hz(declare_parameter<double>("odometry_rate_hz", 10.0));
+    // Positions kept in an odometry trail; 0 draws no trail.
+    odometry_trail_length_ = static_cast<size_t>(
+      std::max<int64_t>(0, declare_parameter<int>("odometry_trail_length", 500)));
+    // Arrows drawn for poses and odometry, and the sigma of the position covariance ellipse.
+    pose_arrow_length_ = static_cast<float>(declare_parameter<double>("pose_arrow_length", 0.5));
+    pose_arrow_radius_ = static_cast<float>(declare_parameter<double>("pose_arrow_radius", 0.02));
+    covariance_sigma_ = declare_parameter<double>("covariance_sigma", 2.0);
     path_radius_ = static_cast<float>(declare_parameter<double>("path_radius", 0.05));
     // 0 disables a limit. TF and joint states arrive at 100 Hz or more, far above
     // what a viewer needs; grid maps are large.
@@ -697,6 +711,29 @@ private:
           }
           rec_.log(entity, path_to_line_strip(msg, path_radius_), rerun::CoordinateFrame(in_frame));
         });
+    } else if (type == "sensor_msgs/msg/LaserScan") {
+      sub = subscribe_typed<sensor_msgs::msg::LaserScan>(
+        topic, group, [this, entity, topic](const sensor_msgs::msg::LaserScan & msg) {
+          on_laserscan(topic, entity, msg);
+        });
+    } else if (type == "nav_msgs/msg/Odometry") {
+      // One trail per topic; its callback group is mutually exclusive, so no lock.
+      auto trail = std::make_shared<PositionTrail>(odometry_trail_length_);
+      sub = subscribe_typed<nav_msgs::msg::Odometry>(
+        topic, group, [this, trail, entity, topic](const nav_msgs::msg::Odometry & msg) {
+          on_odometry(topic, entity, msg, *trail);
+        });
+    } else if (type == "geometry_msgs/msg/PoseStamped") {
+      sub = subscribe_typed<geometry_msgs::msg::PoseStamped>(
+        topic, group, [this, entity, topic](const geometry_msgs::msg::PoseStamped & msg) {
+          on_pose(topic, entity, msg.header, msg.pose, nullptr);
+        });
+    } else if (type == "geometry_msgs/msg/PoseWithCovarianceStamped") {
+      sub = subscribe_typed<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        topic, group,
+        [this, entity, topic](const geometry_msgs::msg::PoseWithCovarianceStamped & msg) {
+          on_pose(topic, entity, msg.header, msg.pose.pose, &msg.pose);
+        });
     } else if (type == "visualization_msgs/msg/Marker") {
       // One batch per topic; its callback group is mutually exclusive, so no lock.
       auto batch = std::make_shared<MarkerBatch>(entity);
@@ -756,6 +793,73 @@ private:
     rec_.log(entity, points, rerun::CoordinateFrame(in_frame));
   }
 
+  void on_laserscan(
+    const std::string & topic, const std::string & entity, const sensor_msgs::msg::LaserScan & msg)
+  {
+    if (!due(entity, laserscan_period_)) {
+      return;
+    }
+    const std::string in_frame = frame(msg.header.frame_id);
+    if (in_frame.empty()) {
+      warn_once(topic, "message without a frame_id");
+      return;
+    }
+    auto points = laserscan_to_points(msg);
+    set_time();
+    rec_.log(entity, rerun::Points3D(std::move(points)), rerun::CoordinateFrame(in_frame));
+  }
+
+  // The pose of the odometry child frame as an arrow in the odometry frame, and the
+  // recent positions as a trail under `entity`/trail.
+  void on_odometry(
+    const std::string & topic, const std::string & entity, const nav_msgs::msg::Odometry & msg,
+    PositionTrail & trail)
+  {
+    if (!due(entity, odometry_period_)) {
+      return;
+    }
+    const std::string in_frame = frame(msg.header.frame_id);
+    if (in_frame.empty()) {
+      warn_once(topic, "message without a frame_id");
+      return;
+    }
+    set_time();
+    const rerun::CoordinateFrame coordinate_frame(in_frame);
+    rec_.log(entity, pose_to_arrow(msg.pose.pose, pose_arrow_length_, pose_arrow_radius_),
+      coordinate_frame);
+    trail.add(in_frame, msg.pose.pose.position);
+    if (trail.size() >= 2) {
+      rec_.log(entity + "/trail", trail.strip(path_radius_), coordinate_frame);
+    }
+  }
+
+  // An arrow at the pose and, when the message carries a covariance, the sigma
+  // contour of its x/y position uncertainty under `entity`/covariance.
+  void on_pose(
+    const std::string & topic, const std::string & entity, const std_msgs::msg::Header & header,
+    const geometry_msgs::msg::Pose & pose,
+    const geometry_msgs::msg::PoseWithCovariance * with_covariance)
+  {
+    const std::string in_frame = frame(header.frame_id);
+    if (in_frame.empty()) {
+      warn_once(topic, "message without a frame_id");
+      return;
+    }
+    set_time();
+    const rerun::CoordinateFrame coordinate_frame(in_frame);
+    rec_.log(entity, pose_to_arrow(pose, pose_arrow_length_, pose_arrow_radius_), coordinate_frame);
+    if (with_covariance == nullptr) {
+      return;
+    }
+    auto ellipsoid = covariance_to_ellipsoid(
+      *with_covariance, covariance_sigma_, pose_arrow_radius_);
+    if (!ellipsoid) {
+      warn_once(topic, "covariance is not finite");
+      return;
+    }
+    rec_.log(entity + "/covariance", *ellipsoid, coordinate_frame);
+  }
+
   // camera_xyz names what the camera frame's x, y and z axes point at, one
   // letter each out of U/D/R/L/F/B (up, down, right, left, forward, back).
   rerun::components::ViewCoordinates camera_axes()
@@ -806,6 +910,8 @@ private:
   std::string rrd_path_;
   std::chrono::duration<double> image_period_{0.2};
   std::chrono::duration<double> pointcloud_period_{0.2};
+  std::chrono::duration<double> laserscan_period_{0.2};
+  std::chrono::duration<double> odometry_period_{0.1};
   std::chrono::duration<double> tf_period_{0.0};
   std::chrono::duration<double> joint_period_{0.0};
   std::chrono::duration<double> grid_map_period_{0.0};
@@ -814,6 +920,10 @@ private:
   uint32_t image_max_width_{640};
   size_t pointcloud_stride_{1};
   size_t pointcloud_max_points_{100000};
+  size_t odometry_trail_length_{500};
+  float pose_arrow_length_{0.5f};
+  float pose_arrow_radius_{0.02f};
+  double covariance_sigma_{2.0};
   float path_radius_{0.05f};
   std::string tf_frame_prefix_;
   std::string default_frame_;

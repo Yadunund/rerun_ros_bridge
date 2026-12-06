@@ -4,9 +4,12 @@
 #ifndef RERUN_ROS_BRIDGE__SPATIAL_CONVERSION_HPP_
 #define RERUN_ROS_BRIDGE__SPATIAL_CONVERSION_HPP_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -14,9 +17,11 @@
 
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/pose.hpp>
+#include <geometry_msgs/msg/pose_with_covariance.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rerun.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/color_rgba.hpp>
 #include <visualization_msgs/msg/marker.hpp>
@@ -38,6 +43,61 @@ struct PointCloudData
 /// from `intensity` mapped through the turbo colormap (normalised per message).
 PointCloudData pointcloud_to_points(
   const sensor_msgs::msg::PointCloud2 & msg, size_t stride, size_t max_points = 0);
+
+/// The points of a LaserScan in the scan frame (x forward, y left, z = 0). Ranges
+/// that are NaN, infinite or outside [range_min, range_max] are skipped.
+std::vector<rerun::Position3D> laserscan_to_points(const sensor_msgs::msg::LaserScan & msg);
+
+/// An arrow from the pose position along the pose's +x axis.
+struct PoseArrow
+{
+  rerun::Position3D origin;
+  rerun::Vec3D vector;
+};
+
+PoseArrow pose_arrow(const geometry_msgs::msg::Pose & pose, float length);
+
+/// `pose_arrow` as an archetype with a shaft of `radius`.
+rerun::Arrows3D pose_to_arrow(const geometry_msgs::msg::Pose & pose, float length, float radius);
+
+/// The `sigma` contour of the x/y position covariance: semi-axes (major >= minor)
+/// and the angle of the major axis from +x, counter-clockwise about +z.
+struct PositionEllipse
+{
+  float angle;
+  float semi_major;
+  float semi_minor;
+};
+
+/// Ellipse of the x/y block of a row-major 6x6 pose covariance. Empty when the
+/// block is not finite.
+std::optional<PositionEllipse> position_ellipse(const std::array<double, 36> & covariance, double sigma);
+
+/// A flat ellipsoid at the pose position covering the `sigma` contour of the
+/// x/y position covariance. Empty when the covariance is not finite.
+std::optional<rerun::Ellipsoids3D> covariance_to_ellipsoid(
+  const geometry_msgs::msg::PoseWithCovariance & pose, double sigma, float line_radius);
+
+/// The most recent positions of a moving frame, drawn as one line strip. The
+/// trail restarts when the reference frame changes.
+class PositionTrail
+{
+public:
+  /// A `max_points` of zero keeps no trail.
+  explicit PositionTrail(size_t max_points);
+
+  void add(const std::string & frame, const geometry_msgs::msg::Point & position);
+
+  size_t size() const {return points_.size();}
+
+  /// The trail as one strip. A trail of fewer than two points has no line.
+  rerun::LineStrips3D strip(float radius) const;
+
+private:
+  size_t max_points_;
+  std::string frame_;
+  std::deque<rerun::Vec3D> points_;
+};
 
 /// A GridMap with ROS cell values (-1 -> 255 unknown, 0 free, 100 occupied),
 /// posed at the grid origin. The caller supplies the coordinate frame.

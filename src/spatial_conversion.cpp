@@ -323,6 +323,106 @@ rerun::LineStrips3D path_to_line_strip(const nav_msgs::msg::Path & msg, float ra
          .with_radii({radius});
 }
 
+std::vector<rerun::Position3D> laserscan_to_points(const sensor_msgs::msg::LaserScan & msg)
+{
+  std::vector<rerun::Position3D> points;
+  points.reserve(msg.ranges.size());
+  for (size_t i = 0; i < msg.ranges.size(); ++i) {
+    const float range = msg.ranges[i];
+    if (!std::isfinite(range) || range < msg.range_min || range > msg.range_max) {
+      continue;
+    }
+    const float angle = msg.angle_min + static_cast<float>(i) * msg.angle_increment;
+    points.emplace_back(range * std::cos(angle), range * std::sin(angle), 0.f);
+  }
+  return points;
+}
+
+PoseArrow pose_arrow(const geometry_msgs::msg::Pose & pose, float length)
+{
+  return {
+    {static_cast<float>(pose.position.x), static_cast<float>(pose.position.y),
+      static_cast<float>(pose.position.z)},
+    rotate(to_quat(pose.orientation), length, 0.f, 0.f)};
+}
+
+rerun::Arrows3D pose_to_arrow(const geometry_msgs::msg::Pose & pose, float length, float radius)
+{
+  const auto arrow = pose_arrow(pose, length);
+  return rerun::Arrows3D::from_vectors({arrow.vector}).with_origins({arrow.origin})
+         .with_radii({radius});
+}
+
+std::optional<PositionEllipse> position_ellipse(
+  const std::array<double, 36> & covariance, double sigma)
+{
+  const double xx = covariance[0];
+  const double yy = covariance[7];
+  // Only the symmetric part of the off-diagonal terms is meaningful.
+  const double xy = 0.5 * (covariance[1] + covariance[6]);
+  if (!std::isfinite(xx) || !std::isfinite(yy) || !std::isfinite(xy)) {
+    return std::nullopt;
+  }
+  const double mean = 0.5 * (xx + yy);
+  const double spread = std::hypot(0.5 * (xx - yy), xy);
+  const double major_var = std::max(0.0, mean + spread);
+  const double minor_var = std::max(0.0, mean - spread);
+  return PositionEllipse{
+    static_cast<float>(0.5 * std::atan2(2.0 * xy, xx - yy)),
+    static_cast<float>(sigma * std::sqrt(major_var)),
+    static_cast<float>(sigma * std::sqrt(minor_var))};
+}
+
+std::optional<rerun::Ellipsoids3D> covariance_to_ellipsoid(
+  const geometry_msgs::msg::PoseWithCovariance & pose, double sigma, float line_radius)
+{
+  const auto ellipse = position_ellipse(pose.covariance, sigma);
+  if (!ellipse) {
+    return std::nullopt;
+  }
+  // The ellipse lies in the xy plane; its thickness only keeps the ellipsoid valid.
+  constexpr float kThickness = 1e-3f;
+  const float half = 0.5f * ellipse->angle;
+  const rerun::components::Translation3D center(static_cast<float>(pose.pose.position.x),
+    static_cast<float>(pose.pose.position.y), static_cast<float>(pose.pose.position.z));
+  const rerun::components::HalfSize3D half_size(
+    ellipse->semi_major, ellipse->semi_minor, kThickness);
+  const rerun::components::RotationQuat rotation(
+    rerun::Quaternion::from_xyzw(0.f, 0.f, std::sin(half), std::cos(half)));
+  return rerun::Ellipsoids3D::from_centers_and_half_sizes({center}, {half_size})
+         .with_quaternions({rotation}).with_line_radii({line_radius});
+}
+
+PositionTrail::PositionTrail(size_t max_points)
+: max_points_(max_points)
+{
+}
+
+void PositionTrail::add(const std::string & frame, const geometry_msgs::msg::Point & position)
+{
+  if (max_points_ == 0) {
+    return;
+  }
+  if (frame != frame_) {
+    points_.clear();
+    frame_ = frame;
+  }
+  points_.emplace_back(static_cast<float>(position.x), static_cast<float>(position.y),
+    static_cast<float>(position.z));
+  while (points_.size() > max_points_) {
+    points_.pop_front();
+  }
+}
+
+rerun::LineStrips3D PositionTrail::strip(float radius) const
+{
+  if (points_.size() < 2) {
+    return rerun::LineStrips3D(std::vector<rerun::components::LineStrip3D>{});
+  }
+  return rerun::LineStrips3D({rerun::components::LineStrip3D(
+      std::vector<rerun::Vec3D>(points_.begin(), points_.end()))}).with_radii({radius});
+}
+
 std::string path_part(const std::string & text)
 {
   std::string part = text;

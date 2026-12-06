@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -10,7 +11,13 @@
 
 #include "rerun_ros_bridge/spatial_conversion.hpp"
 
+using rerun_ros_bridge::covariance_to_ellipsoid;
+using rerun_ros_bridge::laserscan_to_points;
 using rerun_ros_bridge::MarkerBatch;
+using rerun_ros_bridge::pose_arrow;
+using rerun_ros_bridge::pose_to_arrow;
+using rerun_ros_bridge::position_ellipse;
+using rerun_ros_bridge::PositionTrail;
 using rerun_ros_bridge::path_part;
 using rerun_ros_bridge::pointcloud_to_points;
 using rerun_ros_bridge::to_color;
@@ -56,6 +63,17 @@ sensor_msgs::msg::PointCloud2 xyzrgb_cloud(size_t count, size_t padding)
     const uint32_t rgb = (0x10u * i) << 16 | 0x20u << 8 | 0x30u;  // R varies, G=0x20, B=0x30
     std::memcpy(msg.data.data() + at + 12, &rgb, 4);
   }
+  return msg;
+}
+
+sensor_msgs::msg::LaserScan scan(std::vector<float> ranges)
+{
+  sensor_msgs::msg::LaserScan msg;
+  msg.angle_min = 0.f;
+  msg.angle_increment = static_cast<float>(M_PI / 2.0);
+  msg.range_min = 0.1f;
+  msg.range_max = 10.f;
+  msg.ranges = std::move(ranges);
   return msg;
 }
 
@@ -316,4 +334,161 @@ TEST(MarkerBatch, FlushLogsWithoutASink)
   batch.apply(marker("t", Marker::CUBE, Marker::CUBE, Marker::DELETEALL), "map");
   batch.flush(rec);
   EXPECT_EQ(batch.size(), 0u);
+}
+
+TEST(LaserScan, RangesBecomePointsInTheScanFrame)
+{
+  // Beams at 0, 90 and 180 degrees.
+  const auto points = laserscan_to_points(scan({2.f, 3.f, 4.f}));
+  ASSERT_EQ(points.size(), 3u);
+  EXPECT_NEAR(points[0].x(), 2.f, 1e-5);
+  EXPECT_NEAR(points[0].y(), 0.f, 1e-5);
+  EXPECT_NEAR(points[1].x(), 0.f, 1e-5);
+  EXPECT_NEAR(points[1].y(), 3.f, 1e-5);
+  EXPECT_NEAR(points[2].x(), -4.f, 1e-5);
+  EXPECT_FLOAT_EQ(points[2].z(), 0.f);
+}
+
+TEST(LaserScan, InvalidRangesAreSkipped)
+{
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  // NaN, infinity, below range_min, above range_max, then one valid beam at 4 * 90 degrees.
+  const auto points = laserscan_to_points(scan({nan, inf, 0.05f, 11.f, 1.f}));
+  ASSERT_EQ(points.size(), 1u);
+  EXPECT_NEAR(points[0].x(), 1.f, 1e-5);
+  EXPECT_NEAR(points[0].y(), 0.f, 1e-5);
+  // Range limits are inclusive.
+  EXPECT_EQ(laserscan_to_points(scan({0.1f, 10.f})).size(), 2u);
+}
+
+TEST(LaserScan, EmptyScanHasNoPoints)
+{
+  EXPECT_TRUE(laserscan_to_points(scan({})).empty());
+}
+
+TEST(PoseArrow, StartsAtThePositionAlongX)
+{
+  geometry_msgs::msg::Pose pose;
+  pose.position.x = 1.0;
+  pose.position.y = 2.0;
+  pose.position.z = 3.0;
+  // Quarter turn about z: +x maps to +y.
+  pose.orientation.z = std::sqrt(0.5);
+  pose.orientation.w = std::sqrt(0.5);
+  const auto arrow = pose_arrow(pose, 2.f);
+  EXPECT_FLOAT_EQ(arrow.origin.x(), 1.f);
+  EXPECT_FLOAT_EQ(arrow.origin.y(), 2.f);
+  EXPECT_FLOAT_EQ(arrow.origin.z(), 3.f);
+  EXPECT_NEAR(arrow.vector.x(), 0.f, 1e-5);
+  EXPECT_NEAR(arrow.vector.y(), 2.f, 1e-5);
+  EXPECT_NEAR(arrow.vector.z(), 0.f, 1e-5);
+}
+
+TEST(PoseArrow, UnsetOrientationPointsAlongX)
+{
+  geometry_msgs::msg::Pose pose;
+  pose.orientation.w = 0.0;
+  const auto arrow = pose_arrow(pose, 0.5f);
+  EXPECT_FLOAT_EQ(arrow.vector.x(), 0.5f);
+  EXPECT_FLOAT_EQ(arrow.vector.y(), 0.f);
+}
+
+TEST(PositionEllipse, AxisAlignedCovariance)
+{
+  std::array<double, 36> cov{};
+  cov[0] = 4.0;   // var x
+  cov[7] = 1.0;   // var y
+  const auto e = position_ellipse(cov, 2.0);
+  ASSERT_TRUE(e.has_value());
+  EXPECT_NEAR(e->semi_major, 4.f, 1e-5);
+  EXPECT_NEAR(e->semi_minor, 2.f, 1e-5);
+  EXPECT_NEAR(e->angle, 0.f, 1e-5);
+}
+
+TEST(PositionEllipse, MajorAxisFollowsTheLargerVariance)
+{
+  std::array<double, 36> cov{};
+  cov[0] = 1.0;
+  cov[7] = 9.0;
+  const auto e = position_ellipse(cov, 1.0);
+  ASSERT_TRUE(e.has_value());
+  EXPECT_NEAR(e->semi_major, 3.f, 1e-5);
+  EXPECT_NEAR(e->semi_minor, 1.f, 1e-5);
+  EXPECT_NEAR(std::abs(e->angle), static_cast<float>(M_PI / 2.0), 1e-5);
+}
+
+TEST(PositionEllipse, CorrelatedCovarianceTiltsTheEllipse)
+{
+  // Equal variances with positive correlation: major axis along (1, 1).
+  std::array<double, 36> cov{};
+  cov[0] = 2.0;
+  cov[7] = 2.0;
+  cov[1] = 1.0;
+  cov[6] = 1.0;
+  const auto e = position_ellipse(cov, 1.0);
+  ASSERT_TRUE(e.has_value());
+  EXPECT_NEAR(e->semi_major, std::sqrt(3.f), 1e-5);
+  EXPECT_NEAR(e->semi_minor, 1.f, 1e-5);
+  EXPECT_NEAR(e->angle, static_cast<float>(M_PI / 4.0), 1e-5);
+}
+
+TEST(PositionEllipse, ZeroAndNonFiniteCovariance)
+{
+  std::array<double, 36> cov{};
+  const auto zero = position_ellipse(cov, 2.0);
+  ASSERT_TRUE(zero.has_value());
+  EXPECT_FLOAT_EQ(zero->semi_major, 0.f);
+  EXPECT_FLOAT_EQ(zero->semi_minor, 0.f);
+  cov[0] = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(position_ellipse(cov, 2.0).has_value());
+}
+
+TEST(PositionEllipse, EllipsoidIsLoggable)
+{
+  geometry_msgs::msg::PoseWithCovariance pose;
+  pose.pose.position.x = 1.0;
+  pose.covariance[0] = 0.25;
+  pose.covariance[7] = 0.25;
+  auto ellipsoid = covariance_to_ellipsoid(pose, 2.0, 0.01f);
+  ASSERT_TRUE(ellipsoid.has_value());
+  rerun::RecordingStream rec("rerun_ros_bridge_test");
+  rec.log("pose/covariance", *ellipsoid);
+  pose.covariance[0] = std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(covariance_to_ellipsoid(pose, 2.0, 0.01f).has_value());
+  rec.log("pose", pose_to_arrow(pose.pose, 0.5f, 0.02f));
+}
+
+geometry_msgs::msg::Point point(double x)
+{
+  geometry_msgs::msg::Point p;
+  p.x = x;
+  return p;
+}
+
+TEST(PositionTrail, KeepsTheMostRecentPositions)
+{
+  PositionTrail trail(3);
+  for (int i = 0; i < 5; ++i) {
+    trail.add("odom", point(i));
+  }
+  EXPECT_EQ(trail.size(), 3u);
+  rerun::RecordingStream rec("rerun_ros_bridge_test");
+  rec.log("odom/trail", trail.strip(0.05f));
+}
+
+TEST(PositionTrail, RestartsWhenTheFrameChanges)
+{
+  PositionTrail trail(10);
+  trail.add("odom", point(0));
+  trail.add("odom", point(1));
+  trail.add("map", point(2));
+  EXPECT_EQ(trail.size(), 1u);
+}
+
+TEST(PositionTrail, ZeroLengthKeepsNothing)
+{
+  PositionTrail trail(0);
+  trail.add("odom", point(0));
+  EXPECT_EQ(trail.size(), 0u);
 }

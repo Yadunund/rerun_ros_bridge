@@ -81,7 +81,7 @@ flowchart LR
      Images are rate-limited per topic (`image_rate_hz`) before any conversion.
    - `sensor_msgs/CompressedImage`: JPEG and PNG bytes are passed through without decoding.
    - `sensor_msgs/JointState`: one scalar series per joint.
-   - Spatial types (`spatial_topics`): point clouds, occupancy grids, paths and markers are
+   - Spatial types (`spatial_topics`): point clouds, laser scans, occupancy grids, paths, odometry, poses and markers are
      found in the graph by type, subscribed with a typed subscription once the type is known,
      and logged as Rerun archetypes together with a `CoordinateFrame` naming their ROS frame,
      so the transform tree places them. Marker poses are applied to the geometry before logging.
@@ -123,6 +123,10 @@ applies padding removal and downscaling).
 | `sensor_msgs/CameraInfo` (`camera_info_topics`) | `Pinhole` on the image entity | intrinsics follow the logged image size; the camera frame is the header frame, with ROS optical axes (x right, y down, z forward) |
 | `sensor_msgs/JointState` | `Scalars` per joint | |
 | `sensor_msgs/PointCloud2` (`spatial_topics`) | `Points3D` | colours from a packed `rgb`/`rgba` field, else `intensity` through the turbo colormap; rate-limited and optionally strided |
+| `sensor_msgs/LaserScan` (`spatial_topics`) | `Points3D` | one point per valid beam in the scan frame; NaN, infinite and out-of-range (`range_min`/`range_max`) ranges are skipped; rate-limited |
+| `nav_msgs/Odometry` (`spatial_topics`) | `Arrows3D` at `<entity>`, `LineStrips3D` at `<entity>/trail` | the arrow is the pose of the child frame in the message's frame, pointing along its +x; the trail keeps the most recent positions and restarts if the frame changes; rate-limited |
+| `geometry_msgs/PoseStamped` (`spatial_topics`) | `Arrows3D` | an arrow at the pose along its +x |
+| `geometry_msgs/PoseWithCovarianceStamped` (`spatial_topics`) | `Arrows3D` at `<entity>`, `Ellipsoids3D` at `<entity>/covariance` | the ellipse is the `covariance_sigma` contour of the x/y position covariance, centred on the pose and flat in the xy plane |
 | `nav_msgs/OccupancyGrid` (`spatial_topics`) | `GridMap` | ROS cell values with the RViz map colormap, posed at the grid origin |
 | `nav_msgs/Path` (`spatial_topics`) | `LineStrips3D` | an empty path clears the entity |
 | `visualization_msgs/Marker`, `MarkerArray` (`spatial_topics`) | `Arrows3D`, `Boxes3D`, `Ellipsoids3D`, `Cylinders3D`, `LineStrips3D`, `Points3D`, `Mesh3D`, `Asset3D` | markers of a topic are batched into one entity per archetype group and frame (`<entity>/cubes`, `/lines`, ...), addressed by `ns`/`id` for DELETE and DELETEALL; `lifetime` is ignored |
@@ -203,10 +207,14 @@ Without one, Rerun arranges views automatically.
 | `log_tf` | `false` | log `/tf` and `/tf_static` as named transform frames |
 | `blueprint_file` | `""` | a `.rbl` blueprint to send as the viewer layout |
 | `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |
-| `spatial_topics`, `spatial_entities` | `[]` | point cloud, occupancy grid, path and marker topics (type discovered at runtime) and their entity paths |
+| `spatial_topics`, `spatial_entities` | `[]` | point cloud, laser scan, occupancy grid, path, odometry, pose and marker topics (type discovered at runtime) and their entity paths |
 | `pointcloud_rate_hz`, `pointcloud_stride` | `5.0`, `1` | maximum logging rate per cloud, and keep only every n-th point |
 | `pointcloud_max_points` | `100000` | raise the stride so no cloud logs more points than this; `0` disables |
-| `path_radius` | `0.05` | line radius for paths, in metres |
+| `path_radius` | `0.05` | line radius for paths and odometry trails, in metres |
+| `laserscan_rate_hz` | `5.0` | maximum logging rate per laser scan topic; `0` disables the limit |
+| `odometry_rate_hz`, `odometry_trail_length` | `10.0`, `500` | maximum logging rate per odometry topic, and how many positions its trail keeps (`0`: no trail) |
+| `pose_arrow_length`, `pose_arrow_radius` | `0.5`, `0.02` | arrow length and shaft radius for poses and odometry, in metres |
+| `covariance_sigma` | `2.0` | size of the position covariance ellipse, in standard deviations |
 | `tf_rate_hz`, `joint_states_rate_hz`, `grid_map_rate_hz` | `0` (unlimited) | maximum logging rate per TF child frame, for joint states, and per grid map |
 | `marker_rate_hz`, `text_rate_hz` | `0` (unlimited) | maximum rate at which a marker topic's batches are re-logged (every marker is still recorded), and per text topic (dropped before deserializing; `log` mode loses the dropped entries) |
 | `default_frame` | `""` | frame for messages with an empty `header.frame_id`, as RViz uses its fixed frame |
