@@ -25,6 +25,7 @@
     # occupancy grids, paths, odometry, poses, markers).
     # spatial_topics: ["/scan", "/odom", "/goal_pose", "/amcl_pose"]
     # spatial_entities: ["world/scan", "world/odom", "world/goal", "world/amcl"]
+    # grid_map_costmap_topics: ["/my_grid"]   # grids drawn with the costmap colormap; topics named *costmap* always are
     # laserscan_rate_hz: 5.0
     # odometry_rate_hz: 10.0
     # odometry_trail_length: 500   # positions kept in the trail; 0 draws none

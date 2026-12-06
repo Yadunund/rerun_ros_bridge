@@ -14,6 +14,7 @@
 // Spatial topics (point clouds, laser scans, grids, paths, odometry, poses, markers) are discovered the same
 // way and converted to Rerun archetypes placed in their ROS frame.
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -156,6 +157,10 @@ public:
       "spatial_topics", std::vector<std::string>{});
     spatial_entities_ = declare_parameter<std::vector<std::string>>(
       "spatial_entities", std::vector<std::string>{});
+    // Grids on these topics, and on any topic whose name contains "costmap", use the
+    // navigation costmap colormap; other grids use the RViz map colormap.
+    grid_map_costmap_topics_ = declare_parameter<std::vector<std::string>>(
+      "grid_map_costmap_topics", std::vector<std::string>{});
     // Callback groups are created up front: groups created later, from within a
     // timer callback, are not picked up by the executor the node is spinning on.
     for (size_t i = 0; i < text_topics_.size(); ++i) {
@@ -682,8 +687,10 @@ private:
           on_pointcloud(topic, entity, msg);
         });
     } else if (type == "nav_msgs/msg/OccupancyGrid") {
+      const auto colormap = is_costmap_topic(topic, grid_map_costmap_topics_) ?
+        rerun::components::Colormap::Costmap : rerun::components::Colormap::RvizMap;
       sub = subscribe_typed<nav_msgs::msg::OccupancyGrid>(
-        topic, group, [this, entity, topic](const nav_msgs::msg::OccupancyGrid & msg) {
+        topic, group, [this, entity, topic, colormap](const nav_msgs::msg::OccupancyGrid & msg) {
           if (!due(entity, grid_map_period_)) {
             return;
           }
@@ -693,7 +700,7 @@ private:
             return;
           }
           set_time();
-          rec_.log(entity, occupancy_grid_to_grid_map(msg), rerun::CoordinateFrame(in_frame));
+          rec_.log(entity, occupancy_grid_to_grid_map(msg, colormap), rerun::CoordinateFrame(in_frame));
         });
     } else if (type == "nav_msgs/msg/Path") {
       sub = subscribe_typed<nav_msgs::msg::Path>(
@@ -901,6 +908,7 @@ private:
   std::vector<std::string> text_entities_;
   std::vector<std::string> text_modes_;
   std::vector<std::string> spatial_topics_;
+  std::vector<std::string> grid_map_costmap_topics_;
   std::vector<std::string> spatial_entities_;
   rclcpp::TimerBase::SharedPtr discover_timer_;
   std::unordered_map<std::string, rclcpp::GenericSubscription::SharedPtr> text_subs_;

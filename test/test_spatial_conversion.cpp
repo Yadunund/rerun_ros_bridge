@@ -14,6 +14,7 @@
 using rerun_ros_bridge::covariance_to_ellipsoid;
 using rerun_ros_bridge::laserscan_to_points;
 using rerun_ros_bridge::MarkerBatch;
+using rerun_ros_bridge::occupancy_grid_to_grid_map;
 using rerun_ros_bridge::pose_arrow;
 using rerun_ros_bridge::pose_to_arrow;
 using rerun_ros_bridge::position_ellipse;
@@ -491,4 +492,24 @@ TEST(PositionTrail, ZeroLengthKeepsNothing)
   PositionTrail trail(0);
   trail.add("odom", point(0));
   EXPECT_EQ(trail.size(), 0u);
+}
+
+TEST(OccupancyGrid, CostmapTopicsAreRecognised)
+{
+  using rerun_ros_bridge::is_costmap_topic;
+  EXPECT_TRUE(is_costmap_topic("/local_costmap/costmap", {}));
+  EXPECT_TRUE(is_costmap_topic("/grid", {"/grid"}));
+  EXPECT_FALSE(is_costmap_topic("/map", {"/grid"}));
+}
+
+TEST(OccupancyGrid, CarriesTheRequestedColormap)
+{
+  nav_msgs::msg::OccupancyGrid grid;
+  grid.info.width = 2;
+  grid.info.height = 1;
+  grid.info.resolution = 0.05f;
+  grid.data = {0, -1};
+  EXPECT_TRUE(occupancy_grid_to_grid_map(grid).colormap.has_value());
+  EXPECT_TRUE(
+    occupancy_grid_to_grid_map(grid, rerun::components::Colormap::Costmap).colormap.has_value());
 }

@@ -127,7 +127,7 @@ applies padding removal and downscaling).
 | `nav_msgs/Odometry` (`spatial_topics`) | `Arrows3D` at `<entity>`, `LineStrips3D` at `<entity>/trail` | the arrow is the pose of the child frame in the message's frame, pointing along its +x; the trail keeps the most recent positions and restarts if the frame changes; rate-limited |
 | `geometry_msgs/PoseStamped` (`spatial_topics`) | `Arrows3D` | an arrow at the pose along its +x |
 | `geometry_msgs/PoseWithCovarianceStamped` (`spatial_topics`) | `Arrows3D` at `<entity>`, `Ellipsoids3D` at `<entity>/covariance` | the ellipse is the `covariance_sigma` contour of the x/y position covariance, centred on the pose and flat in the xy plane |
-| `nav_msgs/OccupancyGrid` (`spatial_topics`) | `GridMap` | ROS cell values with the RViz map colormap, posed at the grid origin |
+| `nav_msgs/OccupancyGrid` (`spatial_topics`) | `GridMap` | ROS cell values, posed at the grid origin; Rerun's `Costmap` colormap on topics named `*costmap*` or listed in `grid_map_costmap_topics`, the RViz map colormap otherwise; every message is re-logged (rate-limited by `grid_map_rate_hz`), so rolling costmaps follow their origin. Not supported: `map_msgs/OccupancyGridUpdate` (publish full costmaps, e.g. Nav2 `always_send_full_costmap: true`) |
 | `nav_msgs/Path` (`spatial_topics`) | `LineStrips3D` | an empty path clears the entity |
 | `visualization_msgs/Marker`, `MarkerArray` (`spatial_topics`) | `Arrows3D`, `Boxes3D`, `Ellipsoids3D`, `Cylinders3D`, `LineStrips3D`, `Points3D`, `Mesh3D`, `Asset3D` | markers of a topic are batched into one entity per archetype group and frame (`<entity>/cubes`, `/lines`, ...), addressed by `ns`/`id` for DELETE and DELETEALL; `lifetime` is ignored |
 | `std_msgs/String` robot description (`robot_description_topic`) | URDF via Rerun's importer | meshes resolved through the ROS environment; logged once, static |
@@ -208,6 +208,7 @@ Without one, Rerun arranges views automatically.
 | `blueprint_file` | `""` | a `.rbl` blueprint to send as the viewer layout |
 | `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |
 | `spatial_topics`, `spatial_entities` | `[]` | point cloud, laser scan, occupancy grid, path, odometry, pose and marker topics (type discovered at runtime) and their entity paths |
+| `grid_map_costmap_topics` | `[]` | occupancy grid topics drawn with the costmap colormap, in addition to any topic whose name contains `costmap` |
 | `pointcloud_rate_hz`, `pointcloud_stride` | `5.0`, `1` | maximum logging rate per cloud, and keep only every n-th point |
 | `pointcloud_max_points` | `100000` | raise the stride so no cloud logs more points than this; `0` disables |
 | `path_radius` | `0.05` | line radius for paths and odometry trails, in metres |

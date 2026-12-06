@@ -99,9 +99,16 @@ private:
   std::deque<rerun::Vec3D> points_;
 };
 
+/// Whether grids on `topic` use the costmap colormap: the name contains
+/// "costmap" or the topic is in `costmap_topics`.
+bool is_costmap_topic(const std::string & topic, const std::vector<std::string> & costmap_topics);
+
 /// A GridMap with ROS cell values (-1 -> 255 unknown, 0 free, 100 occupied),
-/// posed at the grid origin. The caller supplies the coordinate frame.
-rerun::GridMap occupancy_grid_to_grid_map(const nav_msgs::msg::OccupancyGrid & msg);
+/// posed at the grid origin, coloured with `colormap` (RvizMap for maps,
+/// Costmap for navigation costmaps). The caller supplies the coordinate frame.
+rerun::GridMap occupancy_grid_to_grid_map(
+  const nav_msgs::msg::OccupancyGrid & msg,
+  rerun::components::Colormap colormap = rerun::components::Colormap::RvizMap);
 
 /// One line strip through the path's poses.
 rerun::LineStrips3D path_to_line_strip(const nav_msgs::msg::Path & msg, float radius);

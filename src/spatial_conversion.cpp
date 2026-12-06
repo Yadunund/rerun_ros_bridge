@@ -281,14 +281,21 @@ PointCloudData pointcloud_to_points(
   return out;
 }
 
-rerun::GridMap occupancy_grid_to_grid_map(const nav_msgs::msg::OccupancyGrid & msg)
+bool is_costmap_topic(const std::string & topic, const std::vector<std::string> & costmap_topics)
+{
+  return topic.find("costmap") != std::string::npos ||
+         std::find(costmap_topics.begin(), costmap_topics.end(), topic) != costmap_topics.end();
+}
+
+rerun::GridMap occupancy_grid_to_grid_map(
+  const nav_msgs::msg::OccupancyGrid & msg, rerun::components::Colormap colormap)
 {
   const uint32_t width = msg.info.width;
   const uint32_t height = msg.info.height;
   // GridMap is an image whose first row is its top edge and whose lower-left
   // corner sits at the translation; OccupancyGrid row 0 is the row at the
   // origin. Reversing the rows lines the two up. int8 -1 (unknown) becomes 255,
-  // which Rerun's RViz colormaps treat as unknown.
+  // which Rerun's grid colormaps treat as unknown.
   std::vector<uint8_t> cells;
   cells.reserve(msg.data.size());
   const size_t rows = width > 0 ? msg.data.size() / width : 0;
@@ -308,7 +315,7 @@ rerun::GridMap occupancy_grid_to_grid_map(const nav_msgs::msg::OccupancyGrid & m
       static_cast<float>(origin.position.x), static_cast<float>(origin.position.y),
       static_cast<float>(origin.position.z)))
          .with_quaternion(to_rotation(origin.orientation))
-         .with_colormap(rerun::components::Colormap::RvizMap);
+         .with_colormap(colormap);
 }
 
 rerun::LineStrips3D path_to_line_strip(const nav_msgs::msg::Path & msg, float radius)
