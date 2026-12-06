@@ -239,6 +239,7 @@ Without one, Rerun arranges views automatically.
 | `serve_grpc` | `true` | serve the live gRPC stream |
 | `grpc_bind`, `grpc_port` | `0.0.0.0`, `9876` | where the gRPC server listens |
 | `mode` | `record` | `record` keeps every frame on the timeline so the viewer can scrub back; `live` logs sensor and state data as static, so the viewer holds only the newest frame per entity (see [Record or live](#record-or-live)) |
+| `flush_period` | `0.02` | seconds between the SDK's sends to the viewers and the `.rrd`; see [Performance](#performance-and-sizing) |
 | `server_memory_limit` | `64MiB` | backlog kept for viewers that connect later; `0` keeps none |
 | `playback_newest_first` | `true` | send a newly connected viewer live data first, then the backlog newest to oldest |
 | `save_rrd`, `recording_dir` | `false`, `""` | also write an `.rrd` file into this directory |
@@ -318,9 +319,13 @@ viewer, usually a browser tab over Wi-Fi.
   brings it the map, robot model and static transforms. An `.rrd` from `save_rrd` in live mode
   holds the same static frames and opens showing only the last of each; for a full record,
   run a second bridge in `record` mode with `serve_grpc: false`.
-- **Batching.** The SDK batches rows into chunks every 0.2 s or 2 MiB by default. On a busy
-  robot a larger `RERUN_FLUSH_TICK_SECS` (for example `0.5`) in the bridge's environment means
-  fewer, larger chunks for the viewer, at the cost of that much latency.
+- **Batching.** The SDK sends what has been logged in chunks every `flush_period` (0.02 s), or
+  sooner once a chunk reaches 2 MiB. A frame waits up to one `flush_period` before any viewer
+  receives it, so the SDK's own 0.2 s default would add 0 to 200 ms to every frame, and a
+  viewer would see only the newest of the frames batched together. On a busy robot a larger
+  `flush_period` (for example `0.2`) means fewer, larger chunks for the viewer, at the cost of
+  that much latency. `RERUN_FLUSH_TICK_SECS` in the bridge's environment overrides it; in a
+  component container the parameter applies to every Rerun stream created after the bridge.
 - **Recording.** `save_rrd` writes the full stream to disk at the live rate; keep
   `recording_dir` off RAM-backed filesystems.
 

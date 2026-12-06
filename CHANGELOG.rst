@@ -13,4 +13,5 @@ Forthcoming
 * Log a latched topic's last message, and an unchanged camera pinhole, again after ``relog_period`` seconds without an update, so viewers that connect later still receive them.
 * Add ``mode: live``, which logs sensor and state data as static so the viewer keeps only the newest frame per entity; ``record`` stays the default.
 * Take a rate-limited message as soon as it arrives when its entity is due, rather than on the next timer tick.
+* Add ``flush_period`` (default 0.02 s), the SDK's batching tick: its 0.2 s default delayed each frame by up to 200 ms and merged frames.
 * Add a demo (``pixi run demo``): a simulated warehouse robot that publishes every supported type, with a blueprint layout.

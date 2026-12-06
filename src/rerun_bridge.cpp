@@ -20,6 +20,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -69,7 +70,7 @@ class RerunBridge : public rclcpp::Node
 public:
   explicit RerunBridge(const rclcpp::NodeOptions & options)
   : rclcpp::Node("rerun_bridge", options),
-    rec_(declare_parameter<std::string>("application_id", "ros"))
+    rec_(declare_stream_parameters())
   {
     const bool serve = declare_parameter<bool>("serve_grpc", true);
     const auto bind_ip = declare_parameter<std::string>("grpc_bind", "0.0.0.0");
@@ -235,6 +236,19 @@ public:
   }
 
 private:
+  // Runs before rec_ is built: the SDK reads its batching settings from the environment when
+  // the stream is created. The batcher sends what has been logged every flush_period, so a
+  // frame waits up to that long before any viewer receives it; an RERUN_FLUSH_TICK_SECS
+  // already in the environment takes precedence. Returns the application id.
+  std::string declare_stream_parameters()
+  {
+    const double flush_period = declare_parameter<double>("flush_period", 0.02);
+    if (flush_period > 0.0) {
+      setenv("RERUN_FLUSH_TICK_SECS", std::to_string(flush_period).c_str(), /*overwrite=*/0);
+    }
+    return declare_parameter<std::string>("application_id", "ros");
+  }
+
   void setup_sinks(
     bool serve, const std::string & bind_ip, uint16_t port, const std::string & memory_limit,
     bool newest_first, bool save, const std::string & recording_dir)
@@ -267,8 +281,11 @@ private:
       RCLCPP_ERROR(get_logger(), "Failed to set up Rerun sinks: %s", err.description.c_str());
       return;
     }
-    RCLCPP_INFO(get_logger(), "Rerun: mode=%s grpc=%s port=%u backlog=%s playback=%s rrd=%s",
-      live_ ? "live" : "record", serve ? "on" : "off", port, memory_limit.c_str(),
+    const char * flush_tick = std::getenv("RERUN_FLUSH_TICK_SECS");
+    RCLCPP_INFO(get_logger(),
+      "Rerun: mode=%s flush=%s grpc=%s port=%u backlog=%s playback=%s rrd=%s",
+      live_ ? "live" : "record", flush_tick ? flush_tick : "default", serve ? "on" : "off", port,
+      memory_limit.c_str(),
       newest_first ? "newest-first" : "oldest-first",
       rrd_path_.empty() ? "off" : rrd_path_.c_str());
   }

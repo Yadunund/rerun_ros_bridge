@@ -5,6 +5,7 @@
     mode: record                # record (scrub back through history) | live (viewer keeps only the newest frame)
     serve_grpc: true          # viewer connects to rerun+http://<host>:<grpc_port>/proxy
     grpc_port: 9876
+    flush_period: 0.02          # seconds between sends to viewers; each frame waits up to this long
     server_memory_limit: 64MiB  # backlog a newly connected viewer receives
     playback_newest_first: true # live data before that backlog
     relog_period: 10.0          # re-log latched topics (e.g. /map) idle this long, to keep them in the backlog
