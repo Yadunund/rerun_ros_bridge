@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!-- The demo: a simulated warehouse robot (demo_publisher.py), the bridge configured for
+     it (demo.yaml) and a viewer. `pixi run demo` writes the blueprint and starts this. -->
+<launch>
+  <arg name="viewer" default="web" description="web, native or none." />
+  <arg name="blueprint_file" default="" description="The demo layout, written by demo_blueprint.py." />
+
+  <!-- Resolved here: inside the include, $(dirname) is the included file's directory. -->
+  <let name="demo_dir" value="$(dirname)" />
+
+  <executable cmd="python3 $(var demo_dir)/demo_publisher.py" name="demo_world" output="screen" />
+
+  <include file="$(find-pkg-share rerun_ros_bridge)/launch/rerun_bridge.launch.xml">
+    <arg name="params_file" value="$(var demo_dir)/demo.yaml" />
+    <arg name="blueprint_file" value="$(var blueprint_file)" />
+    <arg name="viewer" value="$(var viewer)" />
+  </include>
+</launch>

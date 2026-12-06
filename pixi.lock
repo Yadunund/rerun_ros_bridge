@@ -288,6 +288,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-nav-msgs-5.9.3-hb0f4dca_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rclcpp-32.0.3-hb0f4dca_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rclcpp-components-32.0.3-hb0f4dca_25.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rclpy-10.0.11-hb0f4dca_27.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rmw-7.10.2-hb0f4dca_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rmw-fastrtps-cpp-9.4.9-hb0f4dca_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rmw-zenoh-cpp-0.10.5-hb0f4dca_25.conda
@@ -702,6 +703,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-nav-msgs-5.9.3-he8cfe8b_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rclcpp-32.0.3-he8cfe8b_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rclcpp-components-32.0.3-he8cfe8b_25.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rclpy-10.0.11-he8cfe8b_27.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rmw-7.10.2-he8cfe8b_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rmw-fastrtps-cpp-9.4.9-he8cfe8b_25.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rmw-zenoh-cpp-0.10.5-he8cfe8b_25.conda
@@ -1122,6 +1124,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-nav-msgs-5.9.3-h60d57d3_25.conda
       - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rclcpp-32.0.3-h60d57d3_25.conda
       - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rclcpp-components-32.0.3-h60d57d3_25.conda
+      - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rclpy-10.0.11-h60d57d3_27.conda
       - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rmw-7.10.2-h60d57d3_25.conda
       - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rmw-fastrtps-cpp-9.4.9-h60d57d3_25.conda
       - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rmw-zenoh-cpp-0.10.5-h60d57d3_25.conda
@@ -9830,6 +9833,14 @@ packages:
   run_exports: {}
   size: 2073
   timestamp: 1789511722827
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rclpy-10.0.11-hb0f4dca_27.conda
+  sha256: a44e338b5dfbc288f80373919d41eb06ad2bd0e549eb088e5a9c924ea134274e
+  md5: 6989698d90550b7747394ec171c73da9
+  depends:
+  - ros2-rclpy ==10.0.11
+  run_exports: {}
+  size: 2015
+  timestamp: 1790816428438
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rmw-7.10.2-hb0f4dca_25.conda
   sha256: 2b70324fcf7259c3400b72e0763cd2f8cbddf3230347a14573ece87ec13d50e2
   md5: e93d307ffbf5c37aba61d0745285d11b
@@ -12882,6 +12893,14 @@ packages:
   run_exports: {}
   size: 2072
   timestamp: 1789517539441
+- conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rclpy-10.0.11-he8cfe8b_27.conda
+  sha256: aeb1fd945bfd80fdfd1cb31368f92b09e0ff7e1f73976cff8edbde61d5c0af1e
+  md5: 866f4a7fab40d82348c10e889f8889b2
+  depends:
+  - ros2-rclpy ==10.0.11
+  run_exports: {}
+  size: 2018
+  timestamp: 1790810873388
 - conda: https://prefix.dev/robostack-lyrical/linux-aarch64/ros-lyrical-rmw-7.10.2-he8cfe8b_25.conda
   sha256: 2eafa38e55d630a84d99604d1b26fa649394f65767397b78c47e6226bca0483a
   md5: 7db0825e46bc61e6c78701377e316a63
@@ -15934,6 +15953,14 @@ packages:
   run_exports: {}
   size: 2056
   timestamp: 1789520280825
+- conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rclpy-10.0.11-h60d57d3_27.conda
+  sha256: c9573964bd3de447d98d59d69a1b35ccd93de9aaa11db22def0eec469f1e690c
+  md5: 130874d32825b159a9f991ef180730c1
+  depends:
+  - ros2-rclpy ==10.0.11
+  run_exports: {}
+  size: 1997
+  timestamp: 1790790328270
 - conda: https://prefix.dev/robostack-lyrical/osx-arm64/ros-lyrical-rmw-7.10.2-h60d57d3_25.conda
   sha256: 5b5fb3791f9a260917127575de285e9d8664fb5fe2853aad7af1d6d2a137d516
   md5: 39e4bef71c2c67f179178ecc93e65b25

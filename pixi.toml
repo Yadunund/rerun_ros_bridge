@@ -34,6 +34,9 @@ ros-lyrical-tf2-msgs = "*"
 ros-lyrical-visualization-msgs = "*"
 # Not linked: the example config logs /diagnostics as text through runtime introspection.
 ros-lyrical-diagnostic-msgs = "*"
+# The demo world publisher (demo/demo_publisher.py).
+ros-lyrical-rclpy = "*"
+numpy = "*"
 # Build application message packages in this workspace so text_topics can render them.
 ros-lyrical-rosidl-default-generators = "*"
 ros-lyrical-rosidl-typesupport-introspection-cpp = "*"
@@ -51,4 +54,6 @@ ros-lyrical-rmw-zenoh-cpp = ">=0.10.5,<0.11"
 build = "colcon build --symlink-install --cmake-args -G Ninja"
 test = { cmd = "colcon test --event-handlers console_direct+ && colcon test-result --verbose", depends-on = ["build"] }
 example = { cmd = "bash -c 'source install/setup.bash && ros2 run rerun_ros_bridge rerun_bridge --ros-args --params-file config/example.yaml'", depends-on = ["build"] }
+# A simulated warehouse robot, the bridge and a web viewer at http://localhost:9090.
+demo = { cmd = "bash -c 'source install/setup.bash && python demo/demo_blueprint.py build/demo.rbl && ros2 launch demo/demo.launch.xml blueprint_file:=$PWD/build/demo.rbl'", depends-on = ["build"] }
 viewer = "rerun --serve-web rerun+http://127.0.0.1:9876/proxy --web-viewer-port 9090"

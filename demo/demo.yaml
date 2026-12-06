@@ -1,0 +1,43 @@
+# Bridge parameters for the demo world (demo_publisher.py).
+/**:
+  ros__parameters:
+    application_id: rerun_ros_bridge_demo
+    grpc_port: 9876
+    robot_description_topic: /robot_description
+    robot_entity: robot
+    log_tf: true
+    tf_rate_hz: 30.0
+    joint_states_topic: /joint_states
+    joint_states_entity: joints
+    joint_states_rate_hz: 20.0
+    image_topics: ["/camera/image_raw", "/camera/depth/image_raw"]
+    image_entities: ["camera/rgb", "camera/depth"]
+    image_rate_hz: 10.0
+    camera_info_topics: ["/camera/camera_info", "/camera/camera_info"]
+    camera_info_entities: ["camera/rgb", "camera/depth"]
+    spatial_topics:
+      - /map
+      - /local_costmap/costmap
+      - /lidar/points
+      - /scan
+      - /odom
+      - /plan
+      - /goal_pose
+      - /amcl_pose
+      - /markers
+    spatial_entities:
+      - world/map
+      - world/local_costmap
+      - world/lidar
+      - world/scan
+      - world/odom
+      - world/plan
+      - world/goal
+      - world/amcl
+      - world/markers
+    pointcloud_rate_hz: 10.0
+    laserscan_rate_hz: 10.0
+    path_radius: 0.03
+    text_topics: ["/diagnostics"]
+    text_entities: ["diagnostics"]
+    text_modes: ["document"]

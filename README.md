@@ -2,7 +2,10 @@
 
 [![CI](https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml)
 
-A generic ROS 2 → [Rerun](https://rerun.io) bridge, written in C++ as a composable node.
+A generic ROS 2 → [Rerun](https://rerun.io) bridge, written in C++ as a composable node. It
+shows a robot's topics in the web or native Rerun viewer, where you would otherwise use RViz.
+
+![The demo: a warehouse robot with its URDF, TF, 3D lidar, laser scan, map, local costmap, plan, odometry, markers, camera, depth image, joint plot and diagnostics](docs/media/demo.gif)
 
 - **Zero-copy from your cameras.** Load it into the same container as your image publishers
   with intra-process communication, and frames reach it by pointer instead of being serialised.
@@ -11,6 +14,8 @@ A generic ROS 2 → [Rerun](https://rerun.io) bridge, written in C++ as a compos
 - **Configured, not coded.** Everything it logs is chosen by ROS parameters (topic → entity
   path). Any message type can be logged as text, including application types the bridge was
   never compiled against.
+- **Cheap to rate-limit.** Images, point clouds and laser scans above their logging rate are
+  dropped while still serialized in the middleware, so they cost no deserialization.
 
 Built and tested with ROS 2 Lyrical and the Rerun C++ SDK 0.37 on Linux (x86-64, arm64) and
 macOS (arm64), and used with `rmw_zenoh`.
@@ -32,11 +37,12 @@ This bridge keeps the idea (convert in C++, log with the SDK) and changes how it
 | Recording | none in the node (save from the viewer) | optional `.rrd` file sink alongside the live stream |
 | What to log | every discovered topic of a supported type, plus a YAML mapping | explicit topic lists in ROS parameters |
 | Unknown message types | not logged | logged as text via runtime introspection |
-| Images | converted per message | rate-limited per topic, optionally downscaled; row padding and big-endian handled |
+| Images | converted per message | rate-limited per topic (dropped frames are never deserialized), optionally downscaled; row padding and big-endian handled |
 | Time | header stamps, on a `timestamp` timeline | one `ros_time` timeline from the node clock; follows `/clock` with `use_sim_time` |
 | TF and robot model | TF only | URDF via Rerun's importer, moved by TF |
-| Point clouds | supported | supported, with grid maps, paths and markers |
-| Odometry, IMU | supported | not yet |
+| Point clouds | supported | supported, with laser scans, grid maps, paths and markers |
+| Odometry, poses | supported | odometry as an arrow and trail; poses with a covariance ellipse |
+| IMU | supported | not yet |
 | Rerun SDK | 0.23, fetched at build time | 0.37 from the environment (`GrpcServerSink`, `FileSink`) |
 | Other dependencies | OpenCV, yaml-cpp | none beyond ROS 2 and the Rerun SDK |
 | ROS 2 | Humble | Lyrical |
@@ -48,8 +54,10 @@ flowchart LR
   subgraph container["Component container (one process, intra-process comms)"]
     PUB["your publishers<br/>(camera drivers, ...)"]
     subgraph bridge["RerunBridge node"]
-      SUBS["subscriptions<br/>one callback group each"]
+      SUBS["subscriptions<br/>one callback group each;<br/>rate-limited sensors taken on a timer"]
       IMG["image conversion<br/>encoding table · row padding ·<br/>endianness · stride downscale"]
+      SPA["spatial conversion<br/>clouds · scans · grids · paths ·<br/>odometry · poses · markers"]
+      TF["robot model and TF<br/>URDF importer · named frames"]
       TXT["message → YAML<br/>runtime introspection"]
       REC["RecordingStream<br/>ros_time from node clock"]
       GRPC["GrpcServerSink<br/>bounded buffer"]
@@ -59,9 +67,9 @@ flowchart LR
   OTHER["topics from other processes"]
   PUB -- "shared_ptr, no copy" --> SUBS
   OTHER -- "rmw (DDS / Zenoh)" --> SUBS
-  SUBS --> IMG & TXT
+  SUBS --> IMG & SPA & TF & TXT
   SUBS -- "joint states" --> REC
-  IMG & TXT --> REC
+  IMG & SPA & TF & TXT --> REC
   REC --> GRPC & FILE
   GRPC -- "gRPC: Arrow chunks in protobuf" --> VIEW["Rerun viewer<br/>web (rerun --serve-web) or native"]
   FILE --> RRD[(".rrd")]
@@ -69,17 +77,26 @@ flowchart LR
 
 ### Data path
 
-1. **Subscribe.** Image, compressed image and joint state topics are typed subscriptions. Each
-   subscription gets its own callback group, and the standalone executable spins the
-   callback-group events executor with one thread per group (`RERUN_BRIDGE_THREADS` overrides
-   the count), so a slow image conversion never delays joint states. Sensor topics use
-   sensor-data QoS.
+1. **Subscribe.** Every topic except `text_topics` has a typed subscription, so the middleware
+   deserializes straight into the message. Each subscription gets its own callback group, and
+   the standalone executable spins the callback-group events executor with one thread per group
+   (`RERUN_BRIDGE_THREADS` overrides the count), so a slow image conversion never delays joint
+   states. Image, camera info and joint state topics use sensor-data QoS; discovered topics
+   follow their publishers' QoS (below).
+   - **Rate-limited sensors are taken, not delivered.** Images, compressed images, point clouds
+     and laser scans with a rate limit keep one message in their subscription's queue, and a
+     timer takes the newest one at the topic's rate. The middleware holds messages serialized
+     until they are taken, so frames that arrive between takes replace each other there and are
+     never deserialized. A 30 Hz camera logged at 5 Hz costs five deserializations a second, not
+     thirty. With `use_intra_process_comms` (frames already arrive by pointer) or a rate of `0`,
+     every message reaches a callback and the limit drops it there.
 2. **Convert.**
    - `sensor_msgs/Image`: the encoding decides colour or depth, channels and datatype. Rows are
      copied individually (so `step` padding is dropped), multi-byte data is byte-swapped when
      big-endian, and frames wider than `image_max_width` are downscaled by an integer stride.
-     Images are rate-limited per topic (`image_rate_hz`) before any conversion.
-   - `sensor_msgs/CompressedImage`: JPEG and PNG bytes are passed through without decoding.
+     Images are rate-limited per topic (`image_rate_hz`) before they are deserialized.
+   - `sensor_msgs/CompressedImage`: JPEG and PNG bytes are passed through without decoding;
+     single-channel 16-bit and float PNGs (including `compressedDepth`) are logged as depth.
    - `sensor_msgs/JointState`: one scalar series per joint.
    - Spatial types (`spatial_topics`): point clouds, laser scans, occupancy grids, paths, odometry, poses and markers are
      found in the graph by type, subscribed with a typed subscription once the type is known,
@@ -89,12 +106,6 @@ flowchart LR
      introspection typesupport at runtime, subscribes with a generic (serialized)
      subscription, and renders each message as YAML. Topics are retried every second until
      they appear.
-   - Rate-limited images, compressed images, point clouds and laser scans are taken, not
-     delivered: each subscription keeps one message and a timer takes the newest at the
-     topic's rate. The middleware holds messages serialized until they are taken, so frames
-     that arrive between takes replace each other there and are never deserialized. With
-     `use_intra_process_comms` (frames already arrive by pointer) or a rate of `0`, every
-     message reaches a callback and the limit drops it there.
    - Discovered subscriptions copy their publishers' QoS: reliable only when every publisher
      is, transient-local only when every publisher is, so latched and best-effort topics both
      match and a latched topic's current value arrives on subscribe.
@@ -122,10 +133,12 @@ applies padding removal and downscaling).
 
 ## Supported topics
 
+![Close-up: the robot model moved by TF, a 16-ring lidar cloud coloured by height, the laser scan, the rolling local costmap over the map, the plan and odometry trail, the AMCL covariance ellipse, the camera frustum with its image, and shelf markers](docs/media/closeup.gif)
+
 | ROS type | Rerun archetype | Notes |
 |---|---|---|
 | `sensor_msgs/Image` | `Image` / `DepthImage` | rgb8, bgr8, rgba8, bgra8, mono8, mono16, 16UC1 (mm), 32FC1 (m) |
-| `sensor_msgs/CompressedImage` | `EncodedImage` | JPEG/PNG passed through |
+| `sensor_msgs/CompressedImage` | `EncodedImage` / `EncodedDepthImage` | JPEG/PNG passed through; 16-bit and float PNGs (`16UC1`, `mono16`, `32FC1`, `compressedDepth`) as depth |
 | `sensor_msgs/CameraInfo` (`camera_info_topics`) | `Pinhole` on the image entity | intrinsics follow the logged image size; the camera frame is the header frame, with ROS optical axes (x right, y down, z forward) |
 | `sensor_msgs/JointState` | `Scalars` per joint | |
 | `sensor_msgs/PointCloud2` (`spatial_topics`) | `Points3D` | colours from a packed `rgb`/`rgba` field, else `intensity` through the turbo colormap; rate-limited and optionally strided |
@@ -145,10 +158,34 @@ applies padding removal and downscaling).
 With [pixi](https://pixi.sh), the repository brings its own ROS 2 and Rerun:
 
 ```bash
+pixi run demo      # the demo robot below, with a web viewer at http://localhost:9090
 pixi run test      # build and run the unit tests
 pixi run example   # start the bridge with config/example.yaml
 pixi run viewer    # in another terminal: web viewer at http://localhost:9090
 ```
+
+### Demo
+
+`pixi run demo` starts a small simulated warehouse ([`demo/`](demo)), the bridge configured for
+it, and a web viewer. A differential-drive robot drives a loop between shelves; its sensors are
+raycast against the same world. It publishes every type the bridge displays, so the demo
+doubles as a reference configuration:
+
+| Topic | Type | Shown as |
+|---|---|---|
+| `/robot_description`, `/tf`, `/tf_static` | URDF, TF | the robot model, wheels and camera pan moved by TF |
+| `/lidar/points` | `PointCloud2` (16 rings, `intensity` = height) | points coloured by height |
+| `/scan` | `LaserScan` | points in the laser frame |
+| `/map`, `/local_costmap/costmap` | `OccupancyGrid` | the map, and a rolling costmap in the costmap colormap |
+| `/odom`, `/plan`, `/goal_pose`, `/amcl_pose` | odometry, path, poses | arrow and trail, line strip, arrows and a covariance ellipse |
+| `/markers` | `MarkerArray` | shelves, pillars, labels and a docking zone |
+| `/camera/image_raw`, `/camera/depth/image_raw`, `/camera/camera_info` | `Image` (rgb8, 32FC1), `CameraInfo` | camera and depth views, and a frustum in 3D |
+| `/joint_states`, `/diagnostics` | `JointState`, `DiagnosticArray` | a joint plot, and the latest diagnostics as YAML |
+
+The layout comes from [`demo/demo_blueprint.py`](demo/demo_blueprint.py), written to a blueprint
+file at startup and passed as `blueprint_file`:
+
+![The demo layout: the 3D world, camera and depth views, the camera pan joint plot and diagnostics](docs/media/layout.png)
 
 CI runs `pixi run test` from the lockfile on Linux x86-64, Linux arm64 and macOS arm64.
 
@@ -206,7 +243,7 @@ Without one, Rerun arranges views automatically.
 | `image_topics`, `image_entities` | `[]` | `sensor_msgs/Image` topics and their entity paths |
 | `compressed_image_topics`, `compressed_image_entities` | `[]` | `sensor_msgs/CompressedImage` topics and entity paths |
 | `camera_info_topics`, `camera_info_entities` | `[]` | `sensor_msgs/CameraInfo` topics and the image entity each describes; logged as a `Pinhole` so the 3D view projects that image at its camera pose |
-| `image_rate_hz` | `5.0` | maximum logging rate per image topic |
+| `image_rate_hz` | `5.0` | logging rate per image topic; frames beyond it are never deserialized |
 | `image_max_width` | `640` | downscale wider frames; `0` disables |
 | `joint_states_topic`, `joint_states_entity` | `""`, `joints` | joint state topic and entity prefix |
 | `robot_description_topic`, `robot_entity` | `""`, `robot` | robot description topic (latched) and where the model is logged |
@@ -215,10 +252,10 @@ Without one, Rerun arranges views automatically.
 | `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |
 | `spatial_topics`, `spatial_entities` | `[]` | point cloud, laser scan, occupancy grid, path, odometry, pose and marker topics (type discovered at runtime) and their entity paths |
 | `grid_map_costmap_topics` | `[]` | occupancy grid topics drawn with the costmap colormap, in addition to any topic whose name contains `costmap` |
-| `pointcloud_rate_hz`, `pointcloud_stride` | `5.0`, `1` | maximum logging rate per cloud, and keep only every n-th point |
+| `pointcloud_rate_hz`, `pointcloud_stride` | `5.0`, `1` | logging rate per cloud (clouds beyond it are never deserialized), and keep only every n-th point |
 | `pointcloud_max_points` | `100000` | raise the stride so no cloud logs more points than this; `0` disables |
 | `path_radius` | `0.05` | line radius for paths and odometry trails, in metres |
-| `laserscan_rate_hz` | `5.0` | maximum logging rate per laser scan topic; `0` disables the limit |
+| `laserscan_rate_hz` | `5.0` | logging rate per laser scan topic (scans beyond it are never deserialized); `0` logs every scan |
 | `odometry_rate_hz`, `odometry_trail_length` | `10.0`, `500` | maximum logging rate per odometry topic, and how many positions its trail keeps (`0`: no trail) |
 | `pose_arrow_length`, `pose_arrow_radius` | `0.5`, `0.02` | arrow length and shaft radius for poses and odometry, in metres |
 | `covariance_sigma` | `2.0` | size of the position covariance ellipse, in standard deviations |
@@ -242,6 +279,9 @@ viewer, usually a browser tab over Wi-Fi.
   pass through undecoded at roughly a twentieth of the size (`image_max_width` cannot apply to
   them). A point costs 12 bytes, 16 with colour; `pointcloud_max_points` (default 100000) raises
   the stride so no cloud exceeds ~1.6 MB per message, and `pointcloud_rate_hz` bounds the rate.
+- **Rate limits are cheap.** Images, point clouds and laser scans beyond their rate are dropped
+  while still serialized, so a low `image_rate_hz` or `pointcloud_rate_hz` saves the bridge's
+  CPU as well as the viewer's bandwidth. A logged frame is up to one period old.
 - **Rows.** Every logged message is a row the viewer has to compact. TF logs one row per
   transform per message and joint states one per joint, unlimited by default; on a robot with
   many frames set `tf_rate_hz` and `joint_states_rate_hz` (30 is plenty for a viewer).
