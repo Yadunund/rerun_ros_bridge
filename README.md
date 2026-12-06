@@ -9,8 +9,12 @@ shows a robot's topics in the web or native Rerun viewer, where you would otherw
 
 - **Zero-copy from your cameras.** Load it into the same container as your image publishers
   with intra-process communication, and frames reach it by pointer instead of being serialised.
-- **Live and on disk.** It serves a Rerun gRPC stream that the stock web or native viewer
-  connects to, and can archive the same data to an `.rrd` file.
+- **Records robot data straight to `.rrd`.** Rerun's `.rrd` is a columnar, Arrow-based format
+  with every topic on one timeline, so a recording is ready for robot-learning pipelines as
+  it is written: no rosbag to record, and no bag-to-table conversion afterwards.
+- **Record or watch live.** `mode: record` keeps every frame for scrubbing and datasets;
+  `mode: live` keeps only the newest frame per entity, so a viewer left open for hours stays
+  flat in memory. Either way, the stock web or native viewer connects over gRPC.
 - **Configured, not coded.** Everything it logs is chosen by ROS parameters (topic → entity
   path). Any message type can be logged as text, including application types the bridge was
   never compiled against.
@@ -19,6 +23,46 @@ shows a robot's topics in the web or native Rerun viewer, where you would otherw
 
 Built and tested with ROS 2 Lyrical and the Rerun C++ SDK 0.37 on Linux (x86-64, arm64) and
 macOS (arm64), and used with `rmw_zenoh`.
+
+## Record or watch live
+
+The `mode` parameter picks what the bridge is for.
+
+| | `mode: record` (default) | `mode: live` |
+|---|---|---|
+| For | datasets, debugging after the fact, scrubbing back | monitoring a running robot, an always-open dashboard |
+| What is logged | every frame on the `ros_time` timeline | sensor and state data as static: each frame replaces the previous one |
+| Viewer memory | grows with the data rate, up to the viewer's memory limit | flat |
+| `.rrd` file (`save_rrd`) | the full recording | only the last frame of each entity |
+| Suggested `server_memory_limit` | `64MiB` (the default) | `16MiB` or `0` |
+
+### Recording for robot learning
+
+In `record` mode with `save_rrd: true`, the bridge writes every topic it logs to
+`recording_dir/recording_<unix time>.rrd` while the robot runs. Images, depth, point clouds, joint
+states, TF, odometry and any message rendered as text land in one file, already converted to
+Rerun archetypes, on one timeline, as Arrow columns. Rerun's dataframe API reads that file
+directly into tables (one row per time, one column per entity component) for training code, so
+the usual path of recording a rosbag and converting it to a tabular format disappears.
+
+The file receives exactly what the viewer receives, so set the rates and sizes to what the dataset
+needs rather than what a viewer needs:
+
+```yaml
+/**:
+  ros__parameters:
+    mode: record
+    save_rrd: true
+    recording_dir: /data/episodes
+    serve_grpc: false          # a recorder with no viewer; leave true to watch while recording
+    image_rate_hz: 30.0
+    image_max_width: 0         # keep full resolution
+    joint_states_rate_hz: 0.0  # every message
+    tf_rate_hz: 0.0
+```
+
+To watch a robot live while also recording it, run two bridges: one with `mode: live` for the
+viewer, and one like the above for the file.
 
 ## Background
 
@@ -34,7 +78,7 @@ This bridge keeps the idea (convert in C++, log with the SDK) and changes how it
 |---|---|---|
 | Process model | standalone node | composable node, intra-process with your publishers |
 | Viewer connection | spawns a native viewer | in-process gRPC server; web or native viewers connect, any number, any time |
-| Recording | none in the node (save from the viewer) | optional `.rrd` file sink alongside the live stream |
+| Recording | none in the node (save from the viewer) | `.rrd` file sink, alongside the live stream or as a headless recorder |
 | What to log | every discovered topic of a supported type, plus a YAML mapping | explicit topic lists in ROS parameters |
 | Unknown message types | not logged | logged as text via runtime introspection |
 | Images | converted per message | rate-limited per topic (dropped frames are never deserialized), optionally downscaled; row padding and big-endian handled |
@@ -306,10 +350,10 @@ viewer, usually a browser tab over Wi-Fi.
   than the time `server_memory_limit` holds at your data rate. In `record` mode latched topics
   are not logged as static: the server keeps every static message and evicts all temporal data before any of
   them, so a costmap or SLAM map re-published as static would crowd out the cameras.
-- <a id="record-or-live"></a>**Record or live.** In the default `record` mode every frame stays on
-  the timeline, so the viewer's memory grows with the data rate until its own memory limit
-  (`rerun --memory-limit` for the native viewer, the settings panel for the web viewer) drops
-  the oldest. `mode: live` logs images, point clouds, scans, grid maps, paths, poses, odometry,
+- <a id="record-or-live"></a>**Record or live** (see [Record or watch live](#record-or-watch-live)).
+  In the default `record` mode every frame stays on the timeline, so the viewer's memory grows
+  with the data rate until its own memory limit (`rerun --memory-limit` for the native viewer,
+  the settings panel for the web viewer) drops the oldest. `mode: live` logs images, point clouds, scans, grid maps, paths, poses, odometry,
   TF, camera pinholes and text documents as static data, which replaces the previous frame on
   the same entity: the viewer holds the newest frame of each, and its memory stays flat. There
   is no history to scrub through. Joint state plots and text logs stay on the timeline, since a
