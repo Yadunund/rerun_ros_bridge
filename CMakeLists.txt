@@ -52,12 +52,15 @@ target_link_libraries(rerun_bridge PRIVATE rerun_bridge_component)
 # libraries reference Python symbols that only resolve inside a Python process: on
 # macOS loading them aborts a C++ executable, and recent GNU linkers refuse to link
 # one. Drop the libraries nothing here uses.
-foreach(target rerun_bridge_component rerun_bridge)
+function(drop_unused_libraries target)
   if(APPLE)
     target_link_options(${target} PRIVATE -Wl,-dead_strip_dylibs)
   else()
     target_link_options(${target} PRIVATE -Wl,--as-needed)
   endif()
+endfunction()
+foreach(target rerun_bridge_component rerun_bridge)
+  drop_unused_libraries(${target})
 endforeach()
 
 install(TARGETS rerun_bridge_component
@@ -81,6 +84,9 @@ if(BUILD_TESTING)
   target_link_libraries(test_spatial_conversion rerun_sdk
     ${geometry_msgs_TARGETS} ${nav_msgs_TARGETS} ${sensor_msgs_TARGETS} ${std_msgs_TARGETS}
     ${visualization_msgs_TARGETS})
+  foreach(target test_image_conversion test_urdf_frames test_spatial_conversion)
+    drop_unused_libraries(${target})
+  endforeach()
 endif()
 
 ament_package()
