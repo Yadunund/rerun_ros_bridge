@@ -1,0 +1,52 @@
+# Bridge parameters for the manipulation demo world (manipulation_publisher.py).
+/**:
+  ros__parameters:
+    application_id: rerun_ros_bridge_demo
+    grpc_port: 9876
+    default_frame: world
+    robot_description_topic: /robot_description
+    robot_entity: robot
+    log_tf: true
+    tf_rate_hz: 30.0
+    joint_states_topic: /joint_states
+    joint_states_entity: joints
+    joint_states_rate_hz: 30.0
+    image_topics:
+      - /scene_camera/color/image_raw
+      - /scene_camera/depth/image_raw
+      - /wrist_camera/color/image_raw
+      - /wrist_camera/depth/image_raw
+    image_entities: [scene_camera/rgb, scene_camera/depth, wrist_camera/rgb, wrist_camera/depth]
+    image_rate_hz: 10.0
+    camera_info_topics:
+      - /scene_camera/color/camera_info
+      - /scene_camera/color/camera_info
+      - /wrist_camera/color/camera_info
+      - /wrist_camera/color/camera_info
+    camera_info_entities: [scene_camera/rgb, scene_camera/depth, wrist_camera/rgb, wrist_camera/depth]
+    spatial_topics:
+      - /scene_camera/points
+      - /planning_scene
+      - /detections
+      - /grasp_pose
+      - /object_pose
+      - /planned_path
+      - /tool_pose
+    spatial_entities:
+      - world/points
+      - world/scene
+      - world/detections
+      - world/grasp
+      - world/object
+      - world/plan
+      - world/tool
+    pointcloud_rate_hz: 10.0
+    odometry_rate_hz: 30.0
+    odometry_trail_length: 90
+    pose_arrow_length: 0.08
+    pose_arrow_radius: 0.004
+    path_radius: 0.004
+    covariance_sigma: 3.0
+    text_topics: ["/task_state"]
+    text_entities: ["task"]
+    text_modes: ["document"]

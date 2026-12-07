@@ -6,10 +6,11 @@
 it straight into a training-ready dataset.** One C++ composable node replaces RViz for viewing
 and the rosbag-then-convert step for robot learning.
 
-![The demo: a warehouse robot with its URDF, TF, 3D lidar, laser scan, map, local costmap, plan, odometry, markers, camera, depth image, joint plot and diagnostics](docs/media/demo.gif)
+![The manipulation demo: an arm picks cubes into a bin, with its URDF moved by TF, a self-filtered RGB-D point cloud, detections with labels, the grasp pose, the estimated object pose with covariance, the planned tool path and tool trail, wrist and scene cameras with depth, joint plots and the task state](docs/media/manipulation.gif)
 
 ```bash
-pixi run demo   # the robot above, in your browser at http://localhost:9090
+pixi run demo          # the pick-and-place cell above, in your browser at http://localhost:9090
+pixi run demo-mobile   # a warehouse robot with lidar, maps, costmaps and a navigation plan
 ```
 
 One command on Linux (x86-64, arm64) or macOS (Apple Silicon): [pixi](https://pixi.sh) brings
@@ -17,13 +18,14 @@ ROS 2 Lyrical and Rerun, so nothing needs to be installed system-wide.
 
 ## Why
 
-- **RViz, in a browser.** URDF robot models moved by TF, point clouds, laser scans, maps and
-  costmaps, paths, poses with covariance, markers, cameras projected into 3D, depth, joint
-  plots and diagnostics. Any number of web or native viewers connect at any time, from any
-  machine.
-- **Datasets without conversion.** Every topic lands in one `.rrd` file, on one timeline, as
-  Arrow columns that Rerun's dataframe API reads straight into tables. Record episodes as the
-  robot runs; there is no bag to convert afterwards.
+- **Datasets without conversion.** Record manipulation episodes as the robot runs: wrist and
+  scene cameras, depth, point clouds, joint states, TF and task state land in one `.rrd` file,
+  on one timeline, as Arrow columns that Rerun's dataframe API reads straight into tables.
+  There is no bag to convert afterwards.
+- **RViz, in a browser.** URDF robot models moved by TF, RGB-D point clouds, cameras projected
+  into 3D, depth, detections and other markers, grasp and object poses with covariance,
+  planned paths, joint plots, laser scans, maps and costmaps. Any number of web or native
+  viewers connect at any time, from any machine.
 - **Always-on dashboards.** `mode: live` keeps only the newest frame of each sensor, so a viewer
   left open on a running robot stays flat in memory.
 - **Zero-copy from your cameras.** Load it into the same container as your image publishers
@@ -39,7 +41,16 @@ Successor to Rerun's archived
 
 ## What it shows
 
-![Close-up: the robot model moved by TF, a 16-ring lidar cloud coloured by height, the laser scan, the rolling local costmap over the map, the plan and odometry trail, the AMCL covariance ellipse, the camera frustum with its image, and shelf markers](docs/media/closeup.gif)
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/manipulation_closeup.gif" alt="Manipulation close-up: the gripper descends onto a detected cube, with detection boxes and labels, the grasp arrow, the object pose covariance, the planned tool path and the tool trail"></td>
+    <td width="50%"><img src="docs/media/mobile_closeup.gif" alt="Mobile close-up: the robot model moved by TF, a 16-ring lidar cloud coloured by height, the laser scan, the rolling local costmap over the map, the plan and odometry trail, the AMCL covariance ellipse and the camera frustum"></td>
+  </tr>
+  <tr>
+    <td align="center"><code>pixi run demo</code>: pick and place</td>
+    <td align="center"><code>pixi run demo-mobile</code>: warehouse navigation</td>
+  </tr>
+</table>
 
 | ROS type | Rerun archetype | Notes |
 |---|---|---|
@@ -57,7 +68,7 @@ Successor to Rerun's archived
 | `visualization_msgs/Marker`, `MarkerArray` (`spatial_topics`) | `Arrows3D`, `Boxes3D`, `Ellipsoids3D`, `Cylinders3D`, `LineStrips3D`, `Points3D`, `Mesh3D`, `Asset3D` | markers of a topic are batched into one entity per archetype group and frame (`<entity>/cubes`, `/lines`, ...), addressed by `ns`/`id` for DELETE and DELETEALL; `lifetime` is ignored |
 | `std_msgs/String` robot description (`robot_description_topic`) | URDF via Rerun's importer | meshes resolved through the ROS environment; logged once, static |
 | `tf2_msgs/TFMessage` on `/tf`, `/tf_static` (`log_tf`) | `Transform3D` with `parent_frame` / `child_frame` | moves the imported robot; static transforms the URDF already defines are skipped; `tf_frame_prefix` is dropped from frame ids so a `robot_state_publisher` `frame_prefix` still matches the URDF's link names |
-| any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime |
+| any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime; a message whose only field is a string, such as `std_msgs/String`, is shown as that text |
 
 ## Record or watch live
 
@@ -99,12 +110,34 @@ needs rather than what a viewer needs:
 To watch a robot live while also recording it, run two bridges: one with `mode: live` for the
 viewer, and one like the above for the file.
 
-## The demo
+## The demos
 
-`pixi run demo` starts a small simulated warehouse ([`demo/`](demo)), the bridge configured for
-it, and a web viewer. A differential-drive robot drives a loop between shelves; its sensors are
-raycast against the same world. It publishes every type the bridge displays, so the demo
-doubles as a reference configuration:
+Two simulated worlds in [`demo/`](demo) publish what real stacks publish, with their sensors
+raycast against the same scene. Each starts the bridge configured for it and a web viewer, and
+doubles as a reference configuration.
+
+### Pick and place (`pixi run demo`)
+
+A five-axis arm with a parallel gripper picks four cubes off a table into a bin, and respawns
+them when the table is clear ([`manipulation_publisher.py`](demo/manipulation_publisher.py),
+[`manipulation.yaml`](demo/manipulation.yaml)):
+
+| Topic | Type | Shown as |
+|---|---|---|
+| `/robot_description`, `/tf`, `/tf_static`, `/joint_states` | URDF, TF, `JointState` | the arm and fingers moved by TF, and a plot of every joint |
+| `/wrist_camera/*`, `/scene_camera/*` | `Image` (rgb8, 32FC1), `CameraInfo` | wrist and overhead colour and depth views, and both frustums in 3D |
+| `/scene_camera/points` | `PointCloud2` (packed `rgb`) | the overhead RGB-D cloud, self-filtered so the arm is not in it |
+| `/planning_scene`, `/detections` | `MarkerArray` | table, bin and cubes; detection boxes with class and score labels |
+| `/grasp_pose`, `/object_pose` | `PoseStamped`, `PoseWithCovarianceStamped` | the approach arrow, and the estimated object pose with its uncertainty |
+| `/planned_path`, `/tool_pose` | `Path`, `Odometry` | the tool's planned path for the whole pick and place, and its trail |
+| `/task_state` | `std_msgs/String` | the current phase, target and gripper width |
+
+### Warehouse navigation (`pixi run demo-mobile`)
+
+A differential-drive robot drives a loop between shelves
+([`mobile_publisher.py`](demo/mobile_publisher.py), [`mobile.yaml`](demo/mobile.yaml)):
+
+![The mobile demo: a warehouse robot with its URDF, TF, 3D lidar, laser scan, map, local costmap, plan, odometry, markers, camera, depth image, joint plot and diagnostics](docs/media/mobile.gif)
 
 | Topic | Type | Shown as |
 |---|---|---|
@@ -117,10 +150,8 @@ doubles as a reference configuration:
 | `/camera/image_raw`, `/camera/depth/image_raw`, `/camera/camera_info` | `Image` (rgb8, 32FC1), `CameraInfo` | camera and depth views, and a frustum in 3D |
 | `/joint_states`, `/diagnostics` | `JointState`, `DiagnosticArray` | a joint plot, and the latest diagnostics as YAML |
 
-The layout comes from [`demo/demo_blueprint.py`](demo/demo_blueprint.py), written to a blueprint
-file at startup and passed as `blueprint_file`:
-
-![The demo layout: the 3D world, camera and depth views, the camera pan joint plot and diagnostics](docs/media/layout.png)
+Each layout comes from [`demo/demo_blueprint.py`](demo/demo_blueprint.py), written to a blueprint
+file at startup and passed as `blueprint_file`.
 
 ## Use it on your robot
 

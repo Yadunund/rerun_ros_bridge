@@ -1,4 +1,4 @@
-# Bridge parameters for the demo world (demo_publisher.py).
+# Bridge parameters for the mobile demo world (mobile_publisher.py).
 /**:
   ros__parameters:
     application_id: rerun_ros_bridge_demo

@@ -14,4 +14,6 @@ Forthcoming
 * Add ``mode: live``, which logs sensor and state data as static so the viewer keeps only the newest frame per entity; ``record`` stays the default.
 * Take a rate-limited message as soon as it arrives when its entity is due, rather than on the next timer tick.
 * Add ``flush_period`` (default 0.02 s), the SDK's batching tick: its 0.2 s default delayed each frame by up to 200 ms and merged frames.
-* Add a demo (``pixi run demo``): a simulated warehouse robot that publishes every supported type, with a blueprint layout.
+* Add two demos with blueprint layouts: a pick-and-place cell (``pixi run demo``) and a warehouse robot (``pixi run demo-mobile``).
+* Show a message whose only field is a string, such as ``std_msgs/String``, as that text.
+* Size a text marker's anchor point by its text height.

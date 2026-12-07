@@ -37,4 +37,5 @@
 | `tf_frame_prefix` | `""` | prefix stripped from TF and header frame ids (e.g. `robot1/`) |
 
 See [`config/example.yaml`](../config/example.yaml) for a commented starting point, and
-[`demo/demo.yaml`](../demo/demo.yaml) for a configuration that uses every display.
+[`demo/manipulation.yaml`](../demo/manipulation.yaml) and [`demo/mobile.yaml`](../demo/mobile.yaml) for
+configurations that use every display.
