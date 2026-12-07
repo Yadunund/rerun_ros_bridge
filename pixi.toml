@@ -54,8 +54,11 @@ ros-lyrical-rmw-zenoh-cpp = ">=0.10.5,<0.11"
 build = "colcon build --symlink-install --cmake-args -G Ninja"
 test = { cmd = "colcon test --event-handlers console_direct+ && colcon test-result --verbose", depends-on = ["build"] }
 example = { cmd = "bash -c 'source install/setup.bash && ros2 run rerun_ros_bridge rerun_bridge --ros-args --params-file config/example.yaml'", depends-on = ["build"] }
-# A simulated pick-and-place cell, the bridge and a web viewer at http://localhost:9090.
-demo = { cmd = "bash -c 'source install/setup.bash && python demo/demo_blueprint.py manipulation build/demo.rbl && ros2 launch demo/demo.launch.xml world:=manipulation blueprint_file:=$PWD/build/demo.rbl'", depends-on = ["build"] }
-# A simulated warehouse robot, the bridge and a web viewer at http://localhost:9090.
-demo-mobile = { cmd = "bash -c 'source install/setup.bash && python demo/demo_blueprint.py mobile build/demo_mobile.rbl && ros2 launch demo/demo.launch.xml world:=mobile blueprint_file:=$PWD/build/demo_mobile.rbl'", depends-on = ["build"] }
-viewer = "rerun --serve-web rerun+http://127.0.0.1:9876/proxy --web-viewer-port 9090"
+# A simulated pick-and-place cell, the bridge and a viewer: VIEWER=web (http://localhost:9090,
+# the default), native or none.
+demo = { cmd = "bash -c 'source install/setup.bash && python demo/demo_blueprint.py manipulation build/demo.rbl && ros2 launch demo/demo.launch.xml world:=manipulation blueprint_file:=$PWD/build/demo.rbl viewer:=${VIEWER:-web}'", depends-on = ["build"] }
+# A simulated warehouse robot, the bridge and a viewer, chosen as for `demo`.
+demo-mobile = { cmd = "bash -c 'source install/setup.bash && python demo/demo_blueprint.py mobile build/demo_mobile.rbl && ros2 launch demo/demo.launch.xml world:=mobile blueprint_file:=$PWD/build/demo_mobile.rbl viewer:=${VIEWER:-web}'", depends-on = ["build"] }
+# A viewer for a running bridge: the desktop app, or a web viewer at http://localhost:9090.
+viewer = "rerun --connect rerun+http://127.0.0.1:9876/proxy"
+viewer-web = "rerun --serve-web rerun+http://127.0.0.1:9876/proxy --web-viewer-port 9090"

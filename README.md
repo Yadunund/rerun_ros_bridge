@@ -11,6 +11,7 @@ and the rosbag-then-convert step for robot learning.
 ```bash
 pixi run demo          # a simulated pick-and-place cell, in your browser at http://localhost:9090
 pixi run demo-mobile   # a warehouse robot with lidar, maps, costmaps and a navigation plan
+VIEWER=native pixi run demo   # the same in the native Rerun viewer
 ```
 
 One command on Linux (x86-64, arm64) or macOS (Apple Silicon): [pixi](https://pixi.sh) brings
@@ -22,7 +23,7 @@ ROS 2 Lyrical and Rerun, so nothing needs to be installed system-wide.
   scene cameras, depth, point clouds, joint states, TF and task state land in one `.rrd` file,
   on one timeline, as Arrow columns that Rerun's dataframe API reads straight into tables.
   There is no bag to convert afterwards.
-- **RViz, in a browser.** URDF robot models moved by TF, RGB-D point clouds, cameras projected
+- **An RViz replacement, native or in a browser.** URDF robot models moved by TF, RGB-D point clouds, cameras projected
   into 3D, depth, detections and other markers, grasp and object poses with covariance,
   planned paths, joint plots, laser scans, maps and costmaps. Any number of web or native
   viewers connect at any time, from any machine.
@@ -111,8 +112,8 @@ viewer, and one like the above for the file.
 ## The demos
 
 Two simulated worlds in [`demo/`](demo) publish what real stacks publish, with their sensors
-raycast against the same scene. Each starts the bridge configured for it and a web viewer, and
-doubles as a reference configuration.
+raycast against the same scene. Each starts the bridge configured for it and a viewer (web, or
+native with `VIEWER=native`), and doubles as a reference configuration.
 
 ### Pick and place (`pixi run demo`)
 
@@ -155,7 +156,8 @@ From this repository, with your robot's topics on the same ROS 2 network:
 
 ```bash
 pixi run example   # the bridge with config/example.yaml; edit the topic lists to match yours
-pixi run viewer    # in another terminal: web viewer at http://localhost:9090
+pixi run viewer       # in another terminal: the native viewer
+pixi run viewer-web   # or a web viewer at http://localhost:9090
 ```
 
 Every topic list, rate and size is a ROS parameter: see [Parameters](docs/parameters.md).
