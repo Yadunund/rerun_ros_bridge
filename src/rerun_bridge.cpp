@@ -205,6 +205,7 @@ public:
     // after each link, and TF moves those frames.
     const auto description_topic = declare_parameter<std::string>("robot_description_topic", "");
     robot_entity_ = declare_parameter<std::string>("robot_entity", "robot");
+    robot_collision_ = declare_parameter<bool>("robot_collision", false);
     expect_description_ = !description_topic.empty();
     if (!description_topic.empty()) {
       description_sub_ = create_subscription<std_msgs::msg::String>(
@@ -582,10 +583,11 @@ private:
     }
   }
 
-  bool log_description(const std::string & urdf)
+  bool log_description(const std::string & description)
   {
     // The importer picks the format from the file name and resolves package:// meshes
     // through the ROS environment.
+    const std::string urdf = robot_collision_ ? description : without_collisions(description);
     const auto err = rec_.try_log_file_from_contents(
       "robot.urdf", reinterpret_cast<const std::byte *>(urdf.data()), urdf.size(),
       robot_entity_, true);
@@ -1180,6 +1182,7 @@ private:
   std::string description_;
   std::map<std::string, geometry_msgs::msg::TransformStamped> static_transforms_;
   std::set<std::string> urdf_links_;
+  bool robot_collision_ = false;
   std::vector<geometry_msgs::msg::TransformStamped> pending_static_;
   LastLogged tf_last_logged_;
 

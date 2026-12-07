@@ -9,6 +9,7 @@
 #include "rerun_ros_bridge/urdf_frames.hpp"
 
 using rerun_ros_bridge::fixed_joint_children;
+using rerun_ros_bridge::without_collisions;
 
 TEST(UrdfFrames, OnlyLinksOnFixedJointsAreTheImportersToPlace)
 {
@@ -39,4 +40,23 @@ TEST(UrdfFrames, OnlyLinksOnFixedJointsAreTheImportersToPlace)
 TEST(UrdfFrames, NoJointsNoLinks)
 {
   EXPECT_TRUE(fixed_joint_children("<robot name=\"r\"><link name=\"base\"/></robot>").empty());
+}
+
+TEST(UrdfFrames, WithoutCollisions)
+{
+  const std::string urdf = R"(<robot name="r">
+  <link name="base">
+    <visual><geometry><mesh filename="package://r/base.glb"/></geometry></visual>
+    <collision name="hull">
+      <geometry><box size="1 1 1"/></geometry>
+    </collision>
+    <collision/>
+  </link>
+  <link name="arm"><collision><geometry><sphere radius="0.1"/></geometry></collision></link>
+</robot>)";
+  const std::string out = without_collisions(urdf);
+  EXPECT_EQ(out.find("collision"), std::string::npos);
+  EXPECT_EQ(out.find("box"), std::string::npos);
+  EXPECT_NE(out.find("package://r/base.glb"), std::string::npos);
+  EXPECT_NE(out.find("<link name=\"arm\"></link>"), std::string::npos);
 }

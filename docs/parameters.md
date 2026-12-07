@@ -17,6 +17,7 @@
 | `image_max_width` | `640` | downscale wider frames; `0` disables |
 | `joint_states_topic`, `joint_states_entity` | `""`, `joints` | joint state topic and entity prefix |
 | `robot_description_topic`, `robot_entity` | `""`, `robot` | robot description topic (latched) and where the model is logged |
+| `robot_collision` | `false` | also draw the URDF's `<collision>` geometry (hidden by default: collision shapes cover the visual meshes) |
 | `log_tf` | `false` | log `/tf` and `/tf_static` as named transform frames |
 | `blueprint_file` | `""` | a `.rbl` blueprint to send as the viewer layout |
 | `text_topics`, `text_entities`, `text_modes` | `[]` | any-type topics, their entity paths, and `log` or `document` |

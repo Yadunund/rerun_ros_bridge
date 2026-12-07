@@ -31,6 +31,15 @@ inline std::set<std::string> fixed_joint_children(const std::string & urdf)
   return links;
 }
 
+// The URDF without its `<collision>` elements. Rerun's importer draws collision geometry
+// alongside the visuals, and collision shapes (often boxes around cameras and grippers)
+// hide the visual meshes.
+inline std::string without_collisions(const std::string & urdf)
+{
+  static const std::regex collision(R"re(<collision\b[^>]*/>|<collision\b[\s\S]*?</collision>)re");
+  return std::regex_replace(urdf, collision, "");
+}
+
 }  // namespace rerun_ros_bridge
 
 #endif  // RERUN_ROS_BRIDGE__URDF_FRAMES_HPP_
