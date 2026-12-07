@@ -35,7 +35,7 @@ viewer, usually a browser tab over Wi-Fi.
   logged as static: the server keeps every static message and evicts all temporal data before
   any of them, so a costmap or SLAM map re-published as static would crowd out the cameras.
 - <a id="record-or-live"></a>**Record or live** (see [Record or watch
-  live](../README.md#record-or-watch-live)). In the default `record` mode every frame stays on
+  live](recording.md)). In the default `record` mode every frame stays on
   the timeline, so the viewer's memory grows with the data rate until its own memory limit
   (`rerun --memory-limit` for the native viewer, the settings panel for the web viewer) drops
   the oldest. `mode: live` logs images, point clouds, scans, grid maps, paths, poses, odometry,

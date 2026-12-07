@@ -1,222 +1,190 @@
-# rerun_ros_bridge
+<h1 align="center">rerun_ros_bridge</h1>
 
-[![CI](https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml)
+<p align="center"><b>RViz, rebuilt on Rerun. Desktop and browser.</b></p>
 
-**See your ROS 2 robot in [Rerun](https://rerun.io), in a browser tab or the native viewer, and record
-it straight into a training-ready dataset.** One C++ composable node replaces RViz for viewing
-and the rosbag-then-convert step for robot learning.
+<p align="center">
+  <a href="https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml"><img src="https://github.com/Yadunund/rerun_ros_bridge/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/ROS%202-Lyrical-22314E" alt="ROS 2 Lyrical">
+  <img src="https://img.shields.io/badge/Rerun-0.37-6C2BD9" alt="Rerun 0.37">
+  <img src="https://img.shields.io/badge/platforms-Linux%20x86--64%20%7C%20arm64%20%7C%20macOS-555" alt="Platforms">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0"></a>
+</p>
 
-![Manipulation](docs/media/manipulation.gif)
+<p align="center">
+  <img src="assets/hero.gif" width="960" alt="A robot arm inserting a module and a mobile robot driving a warehouse, live in Rerun">
+</p>
+
+- 🧭 **RViz displays, natively.** 15 of RViz 2's 32 default displays drawn, from robot models and TF
+  to clouds, costmaps and markers; 15 more shown partly or as live text.
+- 🌐 **Desktop and browser.** Native or web viewers, any number at once, on one gRPC port.
+- ⏪ **Timeline and replay.** Scrub back through everything received; record to one `.rrd` that
+  Rerun's dataframe API reads as tables.
+
+## Try it in 30 seconds
 
 ```bash
-pixi run demo          # a simulated pick-and-place cell, in your browser at http://localhost:9090
-pixi run demo-mobile   # a warehouse robot with lidar, maps, costmaps and a navigation plan
-VIEWER=native pixi run demo   # the same in the native Rerun viewer
+git clone https://github.com/Yadunund/rerun_ros_bridge && cd rerun_ros_bridge
+pixi run demo                  # builds, then opens http://localhost:9090
+VIEWER=native pixi run demo    # the same in the desktop viewer
 ```
 
-One command on Linux (x86-64, arm64) or macOS (Apple Silicon): [pixi](https://pixi.sh) brings
-ROS 2 Lyrical and Rerun, so nothing needs to be installed system-wide.
+[pixi](https://pixi.sh) brings ROS 2 Lyrical and Rerun; nothing is installed system-wide.
+On your own robot: [Usage](docs/usage.md).
 
-## Why
-
-- **Datasets without conversion.** Record manipulation episodes as the robot runs: wrist and
-  scene cameras, depth, point clouds, joint states, TF and task state land in one `.rrd` file,
-  on one timeline, as Arrow columns that Rerun's dataframe API reads straight into tables.
-  There is no bag to convert afterwards.
-- **An RViz replacement, native or in a browser.** URDF robot models moved by TF, RGB-D point clouds, cameras projected
-  into 3D, depth, detections and other markers, grasp and object poses with covariance,
-  planned paths, joint plots, laser scans, maps and costmaps. Any number of web or native
-  viewers connect at any time, from any machine.
-- **Always-on dashboards.** `mode: live` keeps only the newest frame of each sensor, so a viewer
-  left open on a running robot stays flat in memory.
-- **Zero-copy from your cameras.** Load it into the same container as your image publishers
-  with intra-process communication, and frames reach it by pointer.
-- **Cheap to rate-limit.** Frames above a topic's logging rate are dropped while still
-  serialized in the middleware, so they cost no deserialization.
-- **Configured, not coded.** ROS parameters choose what is logged and where. Any message type,
-  including your own, can be shown as text through runtime introspection.
-
-Successor to Rerun's archived
-[cpp-example-ros2-bridge](https://github.com/rerun-io/cpp-example-ros2-bridge); see
-[how they compare](docs/architecture.md#where-it-comes-from).
-
-## What it shows
+## Gallery
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/media/manipulation_closeup.gif" alt="Manipulation close-up"></td>
-    <td width="50%"><img src="docs/media/mobile_closeup.gif" alt="Mobile close-up"></td>
+    <td align="center"><img src="assets/gallery/pointcloud.png" width="420" alt="RGB point cloud"><br>RGB point cloud of a warehouse, from a depth camera</td>
+    <td align="center"><img src="assets/gallery/cameras.png" width="420" alt="Camera frustums"><br>Three wrist cameras as frustums with their live images</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/gallery/costmaps.png" width="420" alt="Costmaps"><br>Global and local costmaps around the robot</td>
+    <td align="center"><img src="assets/gallery/markers.png" width="420" alt="MarkerArray"><br>Controller candidate trajectories as a <code>MarkerArray</code></td>
   </tr>
 </table>
 
-![Mobile robot](docs/media/mobile.gif)
+## RViz vs Rerun
 
-| ROS type | Rerun archetype | Notes |
+<p align="center"><img src="assets/rviz_vs_rerun.gif" width="960" alt="The same recording in RViz and in Rerun"></p>
+
+| | RViz 2 | rerun_ros_bridge |
 |---|---|---|
-| `sensor_msgs/Image` | `Image` / `DepthImage` | rgb8, bgr8, rgba8, bgra8, mono8, mono16, 16UC1 (mm), 32FC1 (m) |
-| `sensor_msgs/CompressedImage` | `EncodedImage` / `EncodedDepthImage` | JPEG/PNG passed through; 16-bit and float PNGs (`16UC1`, `mono16`, `32FC1`, `compressedDepth`) as depth |
-| `sensor_msgs/CameraInfo` (`camera_info_topics`) | `Pinhole` on the image entity | intrinsics follow the logged image size; the camera frame is the header frame, with ROS optical axes (x right, y down, z forward) |
-| `sensor_msgs/JointState` | `Scalars` per joint | |
-| `sensor_msgs/PointCloud2` (`spatial_topics`) | `Points3D` | colours from a packed `rgb`/`rgba` field, else `intensity` through the turbo colormap; rate-limited and optionally strided |
-| `sensor_msgs/LaserScan` (`spatial_topics`) | `Points3D` | one point per valid beam in the scan frame; NaN, infinite and out-of-range (`range_min`/`range_max`) ranges are skipped; rate-limited |
-| `nav_msgs/Odometry` (`spatial_topics`) | `Arrows3D` at `<entity>`, `LineStrips3D` at `<entity>/trail` | the arrow is the pose of the child frame in the message's frame, pointing along its +x; the trail keeps the most recent positions and restarts if the frame changes; rate-limited |
-| `geometry_msgs/PoseStamped` (`spatial_topics`) | `Arrows3D` | an arrow at the pose along its +x |
-| `geometry_msgs/PoseWithCovarianceStamped` (`spatial_topics`) | `Arrows3D` at `<entity>`, `Ellipsoids3D` at `<entity>/covariance` | the ellipse is the `covariance_sigma` contour of the x/y position covariance, centred on the pose and flat in the xy plane |
-| `nav_msgs/OccupancyGrid` (`spatial_topics`) | `GridMap` | ROS cell values, posed at the grid origin; Rerun's `Costmap` colormap on topics named `*costmap*` or listed in `grid_map_costmap_topics`, the RViz map colormap otherwise; every message is re-logged (rate-limited by `grid_map_rate_hz`), so rolling costmaps follow their origin. Not supported: `map_msgs/OccupancyGridUpdate` (publish full costmaps, e.g. Nav2 `always_send_full_costmap: true`) |
-| `nav_msgs/Path` (`spatial_topics`) | `LineStrips3D` | an empty path clears the entity |
-| `visualization_msgs/Marker`, `MarkerArray` (`spatial_topics`) | `Arrows3D`, `Boxes3D`, `Ellipsoids3D`, `Cylinders3D`, `LineStrips3D`, `Points3D`, `Mesh3D`, `Asset3D` | markers of a topic are batched into one entity per archetype group and frame (`<entity>/cubes`, `/lines`, ...), addressed by `ns`/`id` for DELETE and DELETEALL; `lifetime` is ignored |
-| `std_msgs/String` robot description (`robot_description_topic`) | URDF via Rerun's importer | meshes resolved through the ROS environment; logged once, static |
-| `tf2_msgs/TFMessage` on `/tf`, `/tf_static` (`log_tf`) | `Transform3D` with `parent_frame` / `child_frame` | moves the imported robot; static transforms the URDF already defines are skipped; `tf_frame_prefix` is dropped from frame ids so a `robot_state_publisher` `frame_prefix` still matches the URDF's link names |
-| any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime; a message whose only field is a string, such as `std_msgs/String`, is shown as that text |
+| Viewer | desktop (Qt, OpenGL) | desktop or any browser tab |
+| Viewers per robot | one per process, each on the ROS network | any number, over one gRPC port |
+| History | latest message (decay time on some displays) | scrub back through everything received |
+| Recording | `ros2 bag`, then convert | `.rrd` written live; Arrow columns for training |
+| Displays | 32 default | 15 drawn, 2 partly, 13 as text; any type as text |
+| Interactive markers, goal tools | yes | no: the viewer only reads |
 
-## Record or watch live
+## Supported message types
 
-The `mode` parameter picks what the bridge is for.
+**30 of RViz 2's 32 default displays shown: 15 drawn, 2 partly, 13 as live text.**
 
-| | `mode: record` (default) | `mode: live` |
-|---|---|---|
-| For | datasets, debugging after the fact, scrubbing back | monitoring a running robot, an always-open dashboard |
-| What is logged | every frame on the `ros_time` timeline | sensor and state data as static: each frame replaces the previous one |
-| Viewer memory | grows with the data rate, up to the viewer's memory limit | flat |
-| `.rrd` file (`save_rrd`) | the full recording | only the last frame of each entity |
-| Suggested `server_memory_limit` | `64MiB` (the default) | `16MiB` or `0` |
+<table>
+  <tr><th>Category</th><th>ROS message</th><th>Drawn as</th><th></th></tr>
+  <tr><td>Robot model</td><td><code>robot_description</code> + <code>/tf</code></td><td>URDF meshes moved by TF frames</td><td><img src="assets/types/robot.gif" width="360" alt="robot model"></td></tr>
+  <tr><td>Images and camera</td><td><code>Image</code>, <code>CompressedImage</code></td><td>images, any number of cameras</td><td><img src="assets/types/image.gif" width="360" alt="images"></td></tr>
+  <tr><td>Images and camera</td><td><code>Image</code> (16UC1, 32FC1)</td><td>depth image, colormapped</td><td><img src="assets/types/depth.gif" width="360" alt="depth"></td></tr>
+  <tr><td>Images and camera</td><td><code>CameraInfo</code></td><td>camera frustum with its image, in 3D</td><td><img src="assets/types/pinhole.gif" width="360" alt="camera frustums"></td></tr>
+  <tr><td>Points and clouds</td><td><code>PointCloud2</code></td><td>points coloured by <code>rgb</code> or <code>intensity</code></td><td><img src="assets/types/pointcloud.gif" width="360" alt="point cloud"></td></tr>
+  <tr><td>Laser and range</td><td><code>LaserScan</code></td><td>points in the scan frame</td><td><img src="assets/types/laserscan.gif" width="360" alt="laser scan"></td></tr>
+  <tr><td>Maps and costmaps</td><td><code>OccupancyGrid</code></td><td>grid in the map or costmap colormap</td><td><img src="assets/types/occupancy.gif" width="360" alt="occupancy grids"></td></tr>
+  <tr><td>Paths, odometry, poses</td><td><code>Path</code>, <code>Odometry</code>, <code>PoseStamped</code>, <code>PoseWithCovarianceStamped</code></td><td>plan, trail, goal arrow, covariance ellipse</td><td><img src="assets/types/nav.gif" width="360" alt="paths and poses"></td></tr>
+  <tr><td>Markers</td><td><code>Marker</code>, <code>MarkerArray</code></td><td>all 12 shape types</td><td><img src="assets/types/markers.gif" width="360" alt="markers"></td></tr>
+  <tr><td>Robot model</td><td><code>JointState</code></td><td>a plot per joint</td><td><img src="assets/types/joints.gif" width="360" alt="joint states"></td></tr>
+  <tr><td>Diagnostics and other</td><td>any type, including your own</td><td>live YAML document or log</td><td><img src="assets/types/text.gif" width="360" alt="text"></td></tr>
+</table>
 
-### Recording for robot learning
+<details>
+<summary>Every RViz default display, by category</summary>
 
-Point the bridge at your topics, set `save_rrd: true`, and it writes every topic it logs to
-`recording_dir/recording_<unix time>.rrd` while the robot runs. Images, depth, point clouds, joint
-states, TF, odometry and any message rendered as text land in one file, already converted to
-Rerun archetypes, on one timeline, as Arrow columns. Rerun's dataframe API reads that file
-directly into tables (one row per time, one column per entity component) for training code, so
-the usual path of recording a rosbag and converting it to a tabular format disappears.
+| Category | RViz display | Message | Bridge | Notes |
+|---|---|---|---|---|
+| Points and clouds | DepthCloud | `sensor_msgs/Image (depth) + CameraInfo` | 🟡 partial | depth image with a Pinhole; projected by the viewer, not coloured by RGB |
+| Points and clouds | PointCloud | `sensor_msgs/PointCloud` | 📝 text | shown as YAML via text_topics |
+| Points and clouds | PointCloud2 | `sensor_msgs/PointCloud2` | ✅ drawn |  |
+| Images and camera | Camera | `sensor_msgs/Image + CameraInfo` | ✅ drawn | image under its Pinhole |
+| Images and camera | CameraInfo | `sensor_msgs/CameraInfo` | ✅ drawn |  |
+| Images and camera | Image | `sensor_msgs/Image, CompressedImage` | ✅ drawn |  |
+| TF and poses | AccelStamped | `geometry_msgs/AccelStamped` | 📝 text | shown as YAML via text_topics |
+| TF and poses | Axes | `a TF frame` | ❌ not yet |  |
+| TF and poses | PointStamped | `geometry_msgs/PointStamped` | 📝 text | shown as YAML via text_topics |
+| TF and poses | Polygon | `geometry_msgs/PolygonStamped` | 📝 text | shown as YAML via text_topics |
+| TF and poses | Pose | `geometry_msgs/PoseStamped` | ✅ drawn |  |
+| TF and poses | PoseArray | `geometry_msgs/PoseArray` | 📝 text | shown as YAML via text_topics |
+| TF and poses | PoseWithCovariance | `geometry_msgs/PoseWithCovarianceStamped` | ✅ drawn |  |
+| TF and poses | TF | `tf2_msgs/TFMessage` | ✅ drawn |  |
+| TF and poses | TwistStamped | `geometry_msgs/TwistStamped` | 📝 text | shown as YAML via text_topics |
+| TF and poses | Wrench | `geometry_msgs/WrenchStamped` | 📝 text | shown as YAML via text_topics |
+| Markers | InteractiveMarkers | `visualization_msgs/InteractiveMarkerUpdate` | ❌ not yet | the viewer does not publish back |
+| Markers | Marker | `visualization_msgs/Marker` | ✅ drawn |  |
+| Markers | MarkerArray | `visualization_msgs/MarkerArray` | ✅ drawn |  |
+| Paths and odometry | Odometry | `nav_msgs/Odometry` | ✅ drawn |  |
+| Paths and odometry | Path | `nav_msgs/Path` | ✅ drawn |  |
+| Maps and costmaps | GridCells | `nav_msgs/GridCells` | 📝 text | shown as YAML via text_topics |
+| Maps and costmaps | Map | `nav_msgs/OccupancyGrid` | ✅ drawn |  |
+| Laser and range | LaserScan | `sensor_msgs/LaserScan` | ✅ drawn |  |
+| Laser and range | Range | `sensor_msgs/Range` | 📝 text | shown as YAML via text_topics |
+| Robot model | Effort | `sensor_msgs/JointState (effort)` | 🟡 partial | joint positions are plotted, effort is not |
+| Robot model | RobotModel | `robot_description` | ✅ drawn | URDF through Rerun's importer |
+| Sensor data | FluidPressure | `sensor_msgs/FluidPressure` | 📝 text | shown as YAML via text_topics |
+| Sensor data | Illuminance | `sensor_msgs/Illuminance` | 📝 text | shown as YAML via text_topics |
+| Sensor data | RelativeHumidity | `sensor_msgs/RelativeHumidity` | 📝 text | shown as YAML via text_topics |
+| Sensor data | Temperature | `sensor_msgs/Temperature` | 📝 text | shown as YAML via text_topics |
+| Other | Grid | `(none)` | ✅ drawn | the 3D view's ground grid |
 
-The file receives exactly what the viewer receives, so set the rates and sizes to what the dataset
-needs rather than what a viewer needs:
+</details>
 
-```yaml
-/**:
-  ros__parameters:
-    mode: record
-    save_rrd: true
-    recording_dir: /data/episodes
-    serve_grpc: false          # a recorder with no viewer; leave true to watch while recording
-    image_rate_hz: 30.0
-    image_max_width: 0         # keep full resolution
-    joint_states_rate_hz: 0.0  # every message
-    tf_rate_hz: 0.0
+Per-type details and parameters: [supported types](docs/supported-types.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+  T["ROS 2 topics<br/>tf · images · clouds · scans<br/>maps · markers · any type"] --> B["rerun_ros_bridge<br/>composable C++ node"]
+  B -- "gRPC :9876" --> N["native viewer"]
+  B -- "gRPC :9876" --> W["web viewer :9090"]
+  B -- "save_rrd" --> F[(".rrd")] --> D["dataframe API"]
 ```
 
-To watch a robot live while also recording it, run two bridges: one with `mode: live` for the
-viewer, and one like the above for the file.
+One node subscribes, converts each message to Rerun archetypes on one `ros_time` timeline, and
+serves them over gRPC. Loaded beside your drivers, frames arrive by pointer. [Architecture](docs/architecture.md).
 
-## The demos
+## Desktop and web
 
-Two simulated worlds in [`demo/`](demo) publish what real stacks publish, with their sensors
-raycast against the same scene. Each starts the bridge configured for it and a viewer (web, or
-native with `VIEWER=native`), and doubles as a reference configuration.
+<p align="center"><img src="assets/gallery/web.png" width="720" alt="The web viewer in a browser tab: map, costmaps, plan, robot, behavior tree log and diagnostics"></p>
 
-### Pick and place (`pixi run demo`)
-
-A five-axis arm with a parallel gripper picks four cubes off a table into a bin, and respawns
-them when the table is clear ([`manipulation_publisher.py`](demo/manipulation_publisher.py),
-[`manipulation.yaml`](demo/manipulation.yaml)):
-
-| Topic | Type | Shown as |
-|---|---|---|
-| `/robot_description`, `/tf`, `/tf_static`, `/joint_states` | URDF, TF, `JointState` | the arm and fingers moved by TF, and a plot of every joint |
-| `/wrist_camera/*`, `/scene_camera/*` | `Image` (rgb8, 32FC1), `CameraInfo` | wrist and overhead colour and depth views, and both frustums in 3D |
-| `/scene_camera/points` | `PointCloud2` (packed `rgb`) | the overhead RGB-D cloud, self-filtered so the arm is not in it |
-| `/planning_scene`, `/detections` | `MarkerArray` | table, bin and cubes; detection boxes with class and score labels |
-| `/grasp_pose`, `/object_pose` | `PoseStamped`, `PoseWithCovarianceStamped` | the approach arrow, and the estimated object pose with its uncertainty |
-| `/planned_path`, `/tool_pose` | `Path`, `Odometry` | the tool's planned path for the whole pick and place, and its trail |
-| `/task_state` | `std_msgs/String` | the current phase, target and gripper width |
-
-### Warehouse navigation (`pixi run demo-mobile`)
-
-A differential-drive robot drives a loop between shelves
-([`mobile_publisher.py`](demo/mobile_publisher.py), [`mobile.yaml`](demo/mobile.yaml)):
-
-| Topic | Type | Shown as |
-|---|---|---|
-| `/robot_description`, `/tf`, `/tf_static` | URDF, TF | the robot model, wheels and camera pan moved by TF |
-| `/lidar/points` | `PointCloud2` (16 rings, `intensity` = height) | points coloured by height |
-| `/scan` | `LaserScan` | points in the laser frame |
-| `/map`, `/local_costmap/costmap` | `OccupancyGrid` | the map, and a rolling costmap in the costmap colormap |
-| `/odom`, `/plan`, `/goal_pose`, `/amcl_pose` | odometry, path, poses | arrow and trail, line strip, arrows and a covariance ellipse |
-| `/markers` | `MarkerArray` | shelves, pillars, labels and a docking zone |
-| `/camera/image_raw`, `/camera/depth/image_raw`, `/camera/camera_info` | `Image` (rgb8, 32FC1), `CameraInfo` | camera and depth views, and a frustum in 3D |
-| `/joint_states`, `/diagnostics` | `JointState`, `DiagnosticArray` | a joint plot, and the latest diagnostics as YAML |
-
-Each layout comes from [`demo/demo_blueprint.py`](demo/demo_blueprint.py), written to a blueprint
-file at startup and passed as `blueprint_file`.
-
-## Use it on your robot
-
-From this repository, with your robot's topics on the same ROS 2 network:
+<table>
+  <tr><th>Desktop</th><th>Browser</th></tr>
+  <tr>
+    <td>
 
 ```bash
-pixi run example   # the bridge with config/example.yaml; edit the topic lists to match yours
-pixi run viewer       # in another terminal: the native viewer
-pixi run viewer-web   # or a web viewer at http://localhost:9090
+pixi run example   # bridge, config/example.yaml
+pixi run viewer    # native viewer
 ```
 
-Every topic list, rate and size is a ROS parameter: see [Parameters](docs/parameters.md).
-
-To use it in your own ROS 2 workspace, clone it there and build. It needs the Rerun C++ SDK
-(the `rerun_sdk` CMake package, for example `librerun-sdk` from conda-forge).
+</td>
+    <td>
 
 ```bash
-colcon build --packages-select rerun_ros_bridge
+pixi run example
+pixi run viewer-web  # http://localhost:9090
 ```
 
-Load it into an existing container next to your camera:
+</td>
+  </tr>
+</table>
 
-```xml
-<load_composable_node target="my_container">
-  <composable_node pkg="rerun_ros_bridge" plugin="rerun_ros_bridge::RerunBridge" name="rerun_bridge">
-    <param from="$(find-pkg-share my_robot)/config/rerun_bridge.yaml" />
-    <extra_arg name="use_intra_process_comms" value="true" />
-  </composable_node>
-</load_composable_node>
-```
+## Roadmap
 
-Include the viewer next to it:
-
-```xml
-<include file="$(find-pkg-share rerun_ros_bridge)/launch/viewer.launch.xml">
-  <arg name="viewer" value="web" />  <!-- web (http://<host>:9090), native, or none -->
-</include>
-```
-
-Or run the bridge standalone with a viewer:
-
-```bash
-ros2 launch rerun_ros_bridge rerun_bridge.launch.xml params_file:=my_params.yaml blueprint_file:=my_layout.rbl viewer:=native
-```
-
-### Layout
-
-The viewer layout comes from a Rerun blueprint file (`blueprint_file`), sent to every viewer that
-connects. Create one with Rerun's Python blueprint API (`rerun.blueprint.Blueprint(...).save(application_id, path)`)
-or save it from the viewer. The file's application id must match the bridge's `application_id`.
-Without one, Rerun arranges views automatically.
+- [ ] DepthCloud (`sensor_msgs/Image (depth) + CameraInfo`): depth image with a Pinhole; projected by the viewer, not coloured by RGB
+- [ ] PointCloud (`sensor_msgs/PointCloud`)
+- [ ] AccelStamped (`geometry_msgs/AccelStamped`)
+- [ ] Axes (`a TF frame`)
+- [ ] PointStamped (`geometry_msgs/PointStamped`)
+- [ ] Polygon (`geometry_msgs/PolygonStamped`)
+- [ ] PoseArray (`geometry_msgs/PoseArray`)
+- [ ] TwistStamped (`geometry_msgs/TwistStamped`)
+- [ ] Wrench (`geometry_msgs/WrenchStamped`)
+- [ ] InteractiveMarkers (`visualization_msgs/InteractiveMarkerUpdate`): the viewer does not publish back
+- [ ] GridCells (`nav_msgs/GridCells`)
+- [ ] Range (`sensor_msgs/Range`)
+- [ ] Effort (`sensor_msgs/JointState (effort)`): joint positions are plotted, effort is not
+- [ ] FluidPressure (`sensor_msgs/FluidPressure`)
+- [ ] Illuminance (`sensor_msgs/Illuminance`)
+- [ ] RelativeHumidity (`sensor_msgs/RelativeHumidity`)
+- [ ] Temperature (`sensor_msgs/Temperature`)
 
 ## Documentation
 
-- [Parameters](docs/parameters.md): every parameter, with defaults.
-- [Architecture](docs/architecture.md): the data path from subscription to viewer, and why a
-  composable node.
-- [Performance and sizing](docs/performance.md): bandwidth, rate limits, slow viewers, late
-  viewers, batching and recording.
-- [Known issues](docs/known-issues.md): Rerun mesh importer problems and their workarounds.
+[Usage](docs/usage.md) · [Parameters](docs/parameters.md) · [Supported types](docs/supported-types.md) ·
+[Recording](docs/recording.md) · [Demos](docs/demos.md) · [Architecture](docs/architecture.md) ·
+[Performance](docs/performance.md) · [Known issues](docs/known-issues.md)
 
-## Tests
-
-```bash
-pixi run test   # or: colcon test --packages-select rerun_ros_bridge
-```
-
-CI runs it from the lockfile on Linux x86-64, Linux arm64 and macOS arm64.
+Successor to Rerun's archived [cpp-example-ros2-bridge](https://github.com/rerun-io/cpp-example-ros2-bridge)
+([comparison](docs/architecture.md#where-it-comes-from)). Tests: `pixi run test`.
 
 ## License
 
