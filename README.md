@@ -6,10 +6,10 @@
 it straight into a training-ready dataset.** One C++ composable node replaces RViz for viewing
 and the rosbag-then-convert step for robot learning.
 
-![The manipulation demo: an arm picks cubes into a bin, with its URDF moved by TF, a self-filtered RGB-D point cloud, detections with labels, the grasp pose, the estimated object pose with covariance, the planned tool path and tool trail, wrist and scene cameras with depth, joint plots and the task state](docs/media/manipulation.gif)
+![Manipulation](docs/media/manipulation.gif)
 
 ```bash
-pixi run demo          # the pick-and-place cell above, in your browser at http://localhost:9090
+pixi run demo          # a simulated pick-and-place cell, in your browser at http://localhost:9090
 pixi run demo-mobile   # a warehouse robot with lidar, maps, costmaps and a navigation plan
 ```
 
@@ -43,14 +43,12 @@ Successor to Rerun's archived
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/media/manipulation_closeup.gif" alt="Manipulation close-up: the gripper descends onto a detected cube, with detection boxes and labels, the grasp arrow, the object pose covariance, the planned tool path and the tool trail"></td>
-    <td width="50%"><img src="docs/media/mobile_closeup.gif" alt="Mobile close-up: the robot model moved by TF, a 16-ring lidar cloud coloured by height, the laser scan, the rolling local costmap over the map, the plan and odometry trail, the AMCL covariance ellipse and the camera frustum"></td>
-  </tr>
-  <tr>
-    <td align="center"><code>pixi run demo</code>: pick and place</td>
-    <td align="center"><code>pixi run demo-mobile</code>: warehouse navigation</td>
+    <td width="50%"><img src="docs/media/manipulation_closeup.gif" alt="Manipulation close-up"></td>
+    <td width="50%"><img src="docs/media/mobile_closeup.gif" alt="Mobile close-up"></td>
   </tr>
 </table>
+
+![Mobile robot](docs/media/mobile.gif)
 
 | ROS type | Rerun archetype | Notes |
 |---|---|---|
@@ -137,8 +135,6 @@ them when the table is clear ([`manipulation_publisher.py`](demo/manipulation_pu
 A differential-drive robot drives a loop between shelves
 ([`mobile_publisher.py`](demo/mobile_publisher.py), [`mobile.yaml`](demo/mobile.yaml)):
 
-![The mobile demo: a warehouse robot with its URDF, TF, 3D lidar, laser scan, map, local costmap, plan, odometry, markers, camera, depth image, joint plot and diagnostics](docs/media/mobile.gif)
-
 | Topic | Type | Shown as |
 |---|---|---|
 | `/robot_description`, `/tf`, `/tf_static` | URDF, TF | the robot model, wheels and camera pan moved by TF |
@@ -210,6 +206,7 @@ Without one, Rerun arranges views automatically.
   composable node.
 - [Performance and sizing](docs/performance.md): bandwidth, rate limits, slow viewers, late
   viewers, batching and recording.
+- [Known issues](docs/known-issues.md): Rerun mesh importer problems and their workarounds.
 
 ## Tests
 
