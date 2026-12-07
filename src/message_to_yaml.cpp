@@ -3,11 +3,13 @@
 
 #include "rerun_ros_bridge/message_to_yaml.hpp"
 
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <new>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 #include <rclcpp/typesupport_helpers.hpp>
 #include <rcpputils/shared_library.hpp>
@@ -135,7 +137,13 @@ std::string MessageToYaml::render(const rclcpp::SerializedMessage & msg, size_t 
 
   std::ostringstream out;
   const rmw_ret_t ret = rmw_deserialize(&msg.get_rcl_serialized_message(), impl_->cpp_typesupport, storage);
-  if (ret == RMW_RET_OK) {
+  const bool only_a_string = members->member_count_ == 1 &&
+    members->members_[0].type_id_ == ts::ROS_TYPE_STRING && !members->members_[0].is_array_;
+  if (ret == RMW_RET_OK && only_a_string) {
+    // A message that is just text, such as std_msgs/String, is shown as that text.
+    out << *reinterpret_cast<const std::string *>(
+      static_cast<const uint8_t *>(storage) + members->members_[0].offset_);
+  } else if (ret == RMW_RET_OK) {
     render_message(members, storage, out, 0, max_array_items);
   } else {
     out << "<failed to deserialize>";

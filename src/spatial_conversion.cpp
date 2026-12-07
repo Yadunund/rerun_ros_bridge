@@ -662,7 +662,9 @@ void MarkerBatch::log_group(const rerun::RecordingStream & rec, const Group & gr
       if (m->type == Marker::TEXT_VIEW_FACING) {
         const auto c = center_of(*m);
         positions.emplace_back(c.x(), c.y(), c.z());
-        radii.emplace_back(0.02f);
+        // The anchor dot scales with the text height (scale.z), so labels on a tabletop
+        // and labels in a warehouse both stay unobtrusive.
+        radii.emplace_back(m->scale.z > 0.0 ? static_cast<float>(m->scale.z) * 0.1f : 0.02f);
         colors.push_back(to_color(m->color));
         labels.emplace_back(m->text);
         continue;
