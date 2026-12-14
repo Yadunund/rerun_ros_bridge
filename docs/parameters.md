@@ -4,7 +4,7 @@
 |---|---|---|
 | `application_id` | `ros` | Rerun application id |
 | `serve_grpc` | `true` | serve the live gRPC stream |
-| `grpc_bind`, `grpc_port` | `0.0.0.0`, `9876` | where the gRPC server listens |
+| `grpc_bind`, `grpc_port` | `127.0.0.1`, `9876` | where the gRPC server listens; `127.0.0.1` accepts viewers on the same computer only, `0.0.0.0` every computer that can reach this one (see [View from another computer](usage.md#view-from-another-computer)) |
 | `mode` | `record` | `record` keeps every frame on the timeline so the viewer can scrub back; `live` logs sensor and state data as static, so the viewer holds only the newest frame per entity (see [Record or watch live](recording.md)) |
 | `flush_period` | `0.02` | seconds between the SDK's sends to the viewers and the `.rrd`; see [Batching](performance.md#batching) |
 | `server_memory_limit` | `64MiB` | backlog kept for viewers that connect later; `0` keeps none |

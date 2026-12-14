@@ -20,3 +20,25 @@ see [Parameters](parameters.md).
 | `std_msgs/String` robot description (`robot_description_topic`) | URDF via Rerun's importer | meshes resolved through the ROS environment; logged once, static |
 | `tf2_msgs/TFMessage` on `/tf`, `/tf_static` (`log_tf`) | `Transform3D` with `parent_frame` / `child_frame` | moves the imported robot; static transforms the URDF already defines are skipped; `tf_frame_prefix` is dropped from frame ids so a `robot_state_publisher` `frame_prefix` still matches the URDF's link names |
 | any type (`text_topics`) | `TextLog` (append) or `TextDocument` (latest, as a YAML block) | type discovered at runtime; a message whose only field is a string, such as `std_msgs/String`, is shown as that text |
+
+## Mesh files
+
+A marker's `mesh_resource` and a URDF mesh `filename` name a file that the bridge reads and sends to
+the viewers. The forms that work:
+
+| Form | Resolved |
+|---|---|
+| `package://<package>/<path>` | `<prefix>/share/<package>/<path>` for each `AMENT_PREFIX_PATH` entry, the first that exists |
+| `file:///<absolute path>` | that path |
+| an absolute path | that path |
+| a relative path | against the bridge process's working directory, not against the URDF's folder |
+
+The bridge receives the URDF as text on a topic and logs it as `robot.urdf` without a folder of its
+own. A URDF mesh with a relative `filename` loads when the bridge runs in the folder that holds the
+file, and is missing, with a `Failed to load mesh` warning from Rerun's URDF importer, when it runs
+anywhere else. A marker whose `mesh_resource` is a relative path behaves the same way, except that
+it is skipped without a message. Use `package://` or an absolute path for meshes that must load
+wherever the bridge runs.
+
+The bridge reads whatever path a message names, so whoever can publish ROS messages to it chooses
+which files it reads and sends to the viewers.

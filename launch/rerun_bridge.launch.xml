@@ -9,10 +9,14 @@
   <arg name="blueprint_file" default="" description="A saved Rerun blueprint (.rbl) to use as the viewer layout." />
   <arg name="grpc_port" default="9876" />
   <arg name="viewer" default="web" description="web, native or none." />
+  <arg name="grpc_bind" default="127.0.0.1" description="Address the bridge serves its stream on; 0.0.0.0 serves it to other computers. A grpc_bind in params_file takes precedence." />
+  <arg name="grpc_host" default="127.0.0.1" description="Address the viewers use to reach the stream." />
   <arg name="web_viewer_port" default="9090" />
+  <arg name="web_viewer_bind" default="127.0.0.1" description="Address the web viewer listens on." />
   <arg name="use_sim_time" default="false" />
 
   <node pkg="rerun_ros_bridge" exec="rerun_bridge" name="rerun_bridge" output="screen">
+    <param name="grpc_bind" value="$(var grpc_bind)" />
     <param from="$(var params_file)" />
     <param name="blueprint_file" value="$(var blueprint_file)" />
     <param name="grpc_port" value="$(var grpc_port)" />
@@ -21,7 +25,8 @@
 
   <include file="$(find-pkg-share rerun_ros_bridge)/launch/viewer.launch.xml">
     <arg name="viewer" value="$(var viewer)" />
-    <arg name="grpc_url" value="rerun+http://127.0.0.1:$(var grpc_port)/proxy" />
+    <arg name="grpc_url" value="rerun+http://$(var grpc_host):$(var grpc_port)/proxy" />
     <arg name="web_viewer_port" value="$(var web_viewer_port)" />
+    <arg name="web_viewer_bind" value="$(var web_viewer_bind)" />
   </include>
 </launch>

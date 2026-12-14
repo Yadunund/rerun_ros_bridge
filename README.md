@@ -24,7 +24,7 @@
 
 ```bash
 git clone https://github.com/Yadunund/rerun_ros_bridge && cd rerun_ros_bridge
-pixi run demo                  # builds, then opens http://localhost:9090
+pixi run demo                  # builds, then prints the link of the web viewer
 VIEWER=native pixi run demo    # the same in the desktop viewer
 ```
 
@@ -150,12 +150,15 @@ pixi run viewer    # native viewer
 
 ```bash
 pixi run example
-pixi run viewer-web  # http://localhost:9090
+pixi run viewer-web  # prints its link
 ```
 
 </td>
   </tr>
 </table>
+
+The bridge serves viewers on the same computer only; to watch from another computer, see
+[View from another computer](docs/usage.md#view-from-another-computer).
 
 ## Roadmap
 

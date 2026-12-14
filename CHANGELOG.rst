@@ -4,6 +4,10 @@ Changelog for package rerun_ros_bridge
 
 Forthcoming
 -----------
+* Listen for viewers on ``127.0.0.1`` by default (``grpc_bind``), and log a warning when the stream is served on another address. Set ``grpc_bind:=0.0.0.0`` to serve other computers again.
+* Add the launch argument ``web_viewer_bind`` (default ``127.0.0.1``, was Rerun's ``0.0.0.0``) for the web viewer's address, and ``grpc_bind`` and ``grpc_host`` to ``rerun_bridge.launch.xml`` and the demos.
+* Give the web viewer's full link in the docs: without its ``?url=`` part the viewer opens empty.
+* Document which mesh path forms resolve, and that the bridge reads the files that messages name.
 * Log ``sensor_msgs/LaserScan`` as ``Points3D``.
 * Log ``nav_msgs/Odometry`` as an arrow plus a bounded position trail.
 * Log ``geometry_msgs/PoseStamped`` and ``PoseWithCovarianceStamped`` as arrows, with a position covariance ellipse.

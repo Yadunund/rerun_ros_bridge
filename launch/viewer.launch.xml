@@ -8,8 +8,9 @@
   <arg name="viewer" default="web" description="web: serve the web viewer; native: open the desktop viewer; none: start nothing." />
   <arg name="grpc_url" default="rerun+http://127.0.0.1:9876/proxy" description="The bridge's gRPC stream." />
   <arg name="web_viewer_port" default="9090" description="Port for the web viewer (viewer:=web)." />
+  <arg name="web_viewer_bind" default="127.0.0.1" description="Address the web viewer listens on (viewer:=web); 0.0.0.0 serves it to other computers." />
 
-  <executable cmd="rerun --serve-web $(var grpc_url) --web-viewer-port $(var web_viewer_port)"
+  <executable cmd="rerun --serve-web $(var grpc_url) --web-viewer-port $(var web_viewer_port) --bind $(var web_viewer_bind)"
               name="rerun_web_viewer" output="screen" if="$(equals $(var viewer) web)" />
   <executable cmd="rerun --connect $(var grpc_url)"
               name="rerun_viewer" output="screen" if="$(equals $(var viewer) native)" />

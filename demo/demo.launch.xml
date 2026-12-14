@@ -6,6 +6,9 @@
   <arg name="world" default="manipulation" description="manipulation or mobile." />
   <arg name="viewer" default="web" description="web, native or none." />
   <arg name="blueprint_file" default="" description="The demo layout, written by demo_blueprint.py." />
+  <arg name="grpc_bind" default="127.0.0.1" description="As in rerun_bridge.launch.xml." />
+  <arg name="grpc_host" default="127.0.0.1" description="As in rerun_bridge.launch.xml." />
+  <arg name="web_viewer_bind" default="127.0.0.1" description="As in rerun_bridge.launch.xml." />
 
   <!-- Resolved here: inside the include, $(dirname) is the included file's directory. -->
   <let name="demo_dir" value="$(dirname)" />
@@ -16,5 +19,8 @@
     <arg name="params_file" value="$(var demo_dir)/$(var world).yaml" />
     <arg name="blueprint_file" value="$(var blueprint_file)" />
     <arg name="viewer" value="$(var viewer)" />
+    <arg name="grpc_bind" value="$(var grpc_bind)" />
+    <arg name="grpc_host" value="$(var grpc_host)" />
+    <arg name="web_viewer_bind" value="$(var web_viewer_bind)" />
   </include>
 </launch>

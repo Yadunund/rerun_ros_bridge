@@ -4,6 +4,7 @@
     application_id: my_robot
     mode: record                # record (scrub back through history) | live (viewer keeps only the newest frame)
     serve_grpc: true          # viewer connects to rerun+http://<host>:<grpc_port>/proxy
+    # grpc_bind: 0.0.0.0      # default 127.0.0.1: viewers on this computer only (see docs/usage.md)
     grpc_port: 9876
     flush_period: 0.02          # seconds between sends to viewers; each frame waits up to this long
     server_memory_limit: 64MiB  # backlog a newly connected viewer receives

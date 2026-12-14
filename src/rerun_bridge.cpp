@@ -56,6 +56,7 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#include "rerun_ros_bridge/bind_address.hpp"
 #include "rerun_ros_bridge/image_conversion.hpp"
 #include "rerun_ros_bridge/message_to_yaml.hpp"
 #include "rerun_ros_bridge/rerun_bridge.hpp"
@@ -73,7 +74,7 @@ public:
     rec_(declare_stream_parameters())
   {
     const bool serve = declare_parameter<bool>("serve_grpc", true);
-    const auto bind_ip = declare_parameter<std::string>("grpc_bind", "0.0.0.0");
+    const auto bind_ip = server_address(declare_parameter<std::string>("grpc_bind", "127.0.0.1"));
     const auto port = static_cast<uint16_t>(declare_parameter<int>("grpc_port", 9876));
     const auto memory_limit = declare_parameter<std::string>("server_memory_limit", "64MiB");
     // A viewer that connects late gets live data first and the backlog after it, newest
@@ -269,6 +270,11 @@ private:
       newest_first ? rerun::PlaybackBehavior::NewestFirst : rerun::PlaybackBehavior::OldestFirst,
       {"*"});
     const rerun::FileSink file{rrd_path_};
+    if (serve && !is_loopback_address(bind_ip)) {
+      RCLCPP_WARN(get_logger(),
+        "Serving the stream on %s:%u: anyone who can reach that address can watch it, with no "
+        "password and no encryption", bind_ip.c_str(), port);
+    }
 
     rerun::Error err;
     if (serve && !rrd_path_.empty()) {
